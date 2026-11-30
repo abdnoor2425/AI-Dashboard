@@ -1,5 +1,6 @@
 // AI made: what was saved, in the last 14 days, inside the project folders your AI apps worked in on this computer.
-// The folder list comes from each app's own record of where it was opened (Claude Code, Codex, Gemini CLI, Cursor).
+// The folder list comes from each app's own record of where it was opened: Claude Code, Codex, Gemini CLI, Cursor, the Claude desktop app,
+// Grok, Hermes and Muse Code.
 // From those records the dashboard takes the folder path and, unless the owner switched it off, the first request of each session,
 // so every file can say what it was made for. The rest of a conversation is never read, and nothing leaves this computer.
 import { execFile } from "node:child_process";
@@ -16,7 +17,7 @@ const ls = (dir: string) => safe(() => fs.readdirSync(dir, { withFileTypes: true
 const mtime = (p: string) => safe(() => fs.statSync(p).mtimeMs, 0);
 
 // The field that says which folder an AI app was opened in. Each app has its own name for it.
-const CWD = /"(?:cwd|workdir|working_dir|working_directory|workingDirectory|workingDir|project_path|projectPath|project_dir|projectDir|project_root|projectRoot|workspace_path|workspacePath|workspace_root|workspaceRoot|workspace_dir|workspaceDir)"\s*:\s*"((?:[^"\\]|\\.)+)"/;
+const CWD = /"(?:cwd|workdir|working_dir|working_directory|workingDirectory|workingDir|project_path|projectPath|project_dir|projectDir|project_root|projectRoot|workspace_path|workspacePath|workspace_root|workspaceRoot|workspace_dir|workspaceDir|userSelectedFolders|selectedFolders|folders)"\s*:\s*\[?\s*"((?:[^"\\]|\\.)+)"/;
 export const cwdIn = (text: string) => { const m = CWD.exec(text); return m ? safe(() => JSON.parse('"' + m[1] + '"') as string, "") : ""; };
 /** Looks through a session record for the one field that says which folder the app was opened in, and stops there.
  *  Nothing else in the record is kept or shown. */
@@ -36,7 +37,7 @@ function head(file: string, max = 6 * 1024 * 1024) {
   }, "");
 }
 
-export type Root = { dir: string; ai: string; at: number };
+export type Root = { dir: string; ai: string; at: number; own?: boolean };
 
 function claudeRoots(since: number): Root[] {
   const out: Root[] = [], base = path.join(home(), ".claude", "projects");
@@ -95,7 +96,8 @@ function geminiRoots(since: number, known: Root[]): Root[] {
 /** Hermes, Grok, Muse Code and any other command-line AI: each keeps session records in its own folder in the home folder.
  *  The newest records are looked through for the one field that names the project folder. Nothing else in them is kept.
  *  Folders where the app saves what it makes (pictures, videos, documents) are taken as they are. */
-const OTHER_AIS: [string, string][] = [["Hermes", ".hermes"], ["Grok", ".grok"], ["Muse Code", ".muse"], ["Muse Code", path.join(".local", "share", "muse")], ["Muse Code", path.join(".config", "muse")], ["Gemini CLI", ".gemini"], ["Codex", ".codex"]];
+const DESKTOP = ["local-agent-mode-sessions", "claude-code-sessions"].flatMap((f) => [path.join("Library", "Application Support", "Claude", f), path.join("AppData", "Roaming", "Claude", f), path.join(".config", "Claude", f)]);
+const OTHER_AIS: [string, string][] = [...DESKTOP.map((d) => ["Claude desktop app", d] as [string, string]), ["Hermes", ".hermes"], ["Grok", ".grok"], ["Muse Code", ".muse"], ["Muse Code", path.join(".local", "share", "muse")], ["Muse Code", path.join(".config", "muse")], ["Gemini CLI", ".gemini"], ["Codex", ".codex"]];
 const MADE_HERE = ["outputs", "output", "artifacts", "generated", "generated_images", "images", "media", "videos", "exports", "workspace", "scratch", path.join("cache", "scratch"), path.join("cache", "images"), path.join("cache", "media")];
 export function otherRoots(since: number, h = home()): Root[] {
   const out: Root[] = [];
@@ -113,12 +115,24 @@ export function otherRoots(since: number, h = home()): Root[] {
       }
     };
     walk(base, 0);
+    // The desktop app keeps what it makes in an "outputs" folder inside each of its sessions.
+    if (ai === "Claude desktop app") {
+      const deep = (dir: string, depth: number) => { for (const d of ls(dir)) { if (!d.isDirectory() || d.name === "node_modules") continue; const p = path.join(dir, d.name); if (/^(outputs?|artifacts|uploads)$/i.test(d.name)) { const at = mtime(p); if (at >= since) out.push({ dir: p, ai, at, own: true }); } else if (depth < 4) deep(p, depth + 1); } };
+      deep(base, 0);
+    }
     for (const [file, at] of records.sort((a, b) => b[1] - a[1]).slice(0, 200)) { const dir = cwdIn(head(file, 1024 * 1024)); if (dir && path.isAbsolute(dir)) out.push({ dir, ai, at }); }
-    for (const sub of MADE_HERE) { const dir = path.join(base, sub), at = mtime(dir); if (at && safe(() => fs.statSync(dir).isDirectory(), false)) out.push({ dir, ai, at: Math.max(at, since) }); }
+    for (const sub of MADE_HERE) { const dir = path.join(base, sub), at = mtime(dir); if (at && safe(() => fs.statSync(dir).isDirectory(), false)) out.push({ dir, ai, at: Math.max(at, since), own: true }); }
   }
   return out;
 }
 
+/** The home folder and the big shared folders in it. An AI opened there is not in one project, so only the files saved
+ *  while it was open there are listed, never the whole folder. */
+const PLACES = ["desktop", "documents", "downloads", "pictures", "videos", "movies", "music"];
+export function sharedPlace(dir: string, h = home()) {
+  const rel = path.relative(path.resolve(h), path.resolve(dir));
+  return rel === "" || (!rel.includes(path.sep) && PLACES.includes(rel.toLowerCase()));
+}
 /** Folders that are too broad to be one project, or that are not the owner's work. */
 function tooWide(dir: string) {
   const d = path.resolve(dir), h = path.resolve(home());
@@ -131,10 +145,10 @@ function tooWide(dir: string) {
 /** Every project folder an AI app was used in since `since`, newest first, one row per folder and AI. */
 export function findRoots(since: number): Root[] {
   const found = [...claudeRoots(since), ...codexRoots(since), ...cursorRoots(since), ...otherRoots(since)];
-  const all = [...found, ...geminiRoots(since, found)].filter((r) => !tooWide(r.dir) && safe(() => fs.statSync(r.dir).isDirectory(), false));
+  const all = [...found, ...geminiRoots(since, found)].filter((r) => (r.own || !tooWide(r.dir)) && safe(() => fs.statSync(r.dir).isDirectory(), false));
   const best = new Map<string, Root>();
   for (const r of all) { const k = r.ai + "|" + path.resolve(r.dir); const o = best.get(k); if (!o || o.at < r.at) best.set(k, { ...r, dir: path.resolve(r.dir) }); }
-  return [...best.values()].sort((a, b) => b.at - a.at).slice(0, 60);
+  return [...best.values()].sort((a, b) => b.at - a.at).slice(0, 200);
 }
 
 /* ---------- What a file was made for: the first request of the AI session that was open in its folder at the time ---------- */
@@ -171,7 +185,8 @@ export function readSession(file: string, max = 1024 * 1024): { start: number; a
   return { start, ask: (one.length > 150 ? one.slice(0, 148).replace(/\s+\S*$/, "") + "…" : one).replace(/[.\s]+$/, ""), dir: cwdIn(text.slice(0, 400000)) };
 }
 /** The AI sessions of the last days, with the folder each was opened in. */
-export function findSessions(since: number, h = home()): Session[] {
+export function findSessions(since: number, h = home(), knownDirs: string[] = []): Session[] {
+  const print = new Map(knownDirs.map((d) => [crypto.createHash("sha256").update(d).digest("hex"), d]));
   const out: Session[] = [], files: [string, string, string][] = []; // [file, ai, known folder]
   const listed = safe(() => Object.keys(JSON.parse(fs.readFileSync(path.join(h, ".claude.json"), "utf8")).projects || {}), [] as string[]);
   const byName = new Map(listed.map((p) => [p.replace(/[^a-zA-Z0-9]/g, "-"), p]));
@@ -187,24 +202,30 @@ export function findSessions(since: number, h = home()): Session[] {
   };
   walk(path.join(process.env.CODEX_HOME || path.join(h, ".codex"), "sessions"), "Codex", 0);
   for (const [ai, folder] of OTHER_AIS) if (ai !== "Codex") walk(path.join(h, folder), ai, 0);
-  const fresh = files.map(([f, ai, dir]) => [f, ai, dir, mtime(f)] as [string, string, string, number]).filter((x) => x[3] >= since).sort((a, b) => b[3] - a[3]).slice(0, 500);
+  const fresh = files.map(([f, ai, dir]) => [f, ai, dir, mtime(f)] as [string, string, string, number]).filter((x) => x[3] >= since).sort((a, b) => b[3] - a[3]).slice(0, 1500);
   for (const [file, ai, known, end] of fresh) {
-    const r = readSession(file), dir = known || r.dir;
+    // Gemini CLI keeps a session under a fingerprint of the project path, not the path itself.
+    const mark = /[\\/]tmp[\\/]([0-9a-f]{64})[\\/]/.exec(file);
+    const r = readSession(file), dir = known || r.dir || (mark && print.get(mark[1])) || "";
     if (r.ask && dir && path.isAbsolute(dir)) out.push({ ai, dir: path.resolve(dir), start: r.start || end, end, ask: r.ask });
   }
   return out;
 }
 const inside = (parent: string, child: string) => { const r = path.relative(parent, child); return !r.startsWith("..") && !path.isAbsolute(r); };
 /** The session a file most likely came from: one open in its folder while the file was saved, else the last one there before it. */
-export function sessionFor(file: string, at: number, sessions: Session[]): Session | null {
+export function sessionFor(file: string, at: number, sessions: Session[]): Session | null { return sessionHow(file, at, sessions)?.s || null; }
+/** The same, and whether the session was open at that moment ("live") or had ended shortly before ("after"). */
+export function sessionHow(file: string, at: number, sessions: Session[]): { s: Session; how: "live" | "after" } | null {
   const near = sessions.filter((x) => inside(x.dir, file));
   const live = near.filter((x) => x.start - 2 * 60000 <= at && at <= x.end + 10 * 60000).sort((a, b) => b.dir.length - a.dir.length || b.start - a.start)[0];
-  return live || near.filter((x) => x.end <= at && at - x.end < 36 * 3600000).sort((a, b) => b.end - a.end)[0] || null;
+  if (live) return { s: live, how: "live" };
+  const after = near.filter((x) => x.end <= at && at - x.end < 36 * 3600000).sort((a, b) => b.end - a.end)[0];
+  return after ? { s: after, how: "after" } : null;
 }
 
 const TYPES: [string, RegExp][] = [
-  ["image", /\.(png|jpe?g|webp|gif|svg|avif)$/i], ["video", /\.(mp4|mov|webm|m4v)$/i], ["site", /\.html?$/i],
-  ["doc", /\.(md|mdx|pdf|docx?|pptx?|xlsx?|csv|txt|rtf)$/i], ["code", /\.(tsx?|jsx?|mjs|cjs|py|rb|go|rs|java|kt|swift|php|cs|css|scss|sql|sh|ps1|json|ya?ml|toml|vue|svelte|ipynb)$/i],
+  ["image", /\.(png|jpe?g|webp|gif|svg|avif|bmp|heic|tiff?|psd)$/i], ["video", /\.(mp4|mov|webm|m4v|mkv|avi)$/i], ["audio", /\.(mp3|wav|m4a|aac|ogg|flac)$/i], ["site", /\.html?$/i],
+  ["doc", /\.(md|mdx|pdf|docx?|pptx?|xlsx?|csv|txt|rtf|key|pages|numbers|odt|ods|odp|epub|tex)$/i], ["code", /\.(tsx?|jsx?|mjs|cjs|py|rb|go|rs|java|kt|swift|php|cs|css|scss|sql|sh|ps1|json|ya?ml|toml|vue|svelte|ipynb)$/i],
 ];
 export const typeOf = (name: string) => TYPES.find(([, re]) => re.test(name))?.[0] || "";
 const SKIP = /^(node_modules|dist|build|out|target|vendor|venv|env|__pycache__|coverage|tmp|temp|cache|logs?|Pods|DerivedData|bower_components|site-packages)$/i;
@@ -212,7 +233,7 @@ const DULL = /^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|tsconfig.*\.json|n
 /** Files that belong to the code of a project even though they are text or pictures: its notes for developers, its icons. */
 const PART_OF_CODE = /^(readme|changelog|changes|history|license|licence|contributing|code_of_conduct|security|agents|claude|gemini|install|requirements|robots|todo|notice|authors)(\.[a-z0-9.]+)?$|^(favicon|apple-touch-icon|sprite|icon-?\d*|logo\d+)\b.*\.(png|svg|ico|webp|jpe?g)$/i;
 export const idOf = (file: string) => "m" + crypto.createHash("sha1").update(file).digest("hex").slice(0, 14);
-const KIND_WORD: Record<string, string> = { image: "Picture", video: "Video", doc: "Document", site: "Web page", code: "Code" };
+const KIND_WORD: Record<string, string> = { image: "Picture", video: "Video", audio: "Sound", doc: "Document", site: "Web page", code: "Code" };
 /** A name a person can read, from the file's own name: "q4_launch-hero_v2.png" becomes "Q4 launch hero v2".
  *  A name that says nothing (a number, a code, "image") becomes what the file is and where it belongs: "Picture for Northline movers". */
 export function nameOf(file: string, type: string, project: string) {
@@ -224,24 +245,67 @@ export function nameOf(file: string, type: string, project: string) {
 }
 
 /** Files changed in one folder since `since`. Hidden folders, installs and build output are skipped. */
-export function listFiles(root: string, since: number, cap = 1500) {
-  const out: { path: string; at: number; size: number; type: string }[] = [];
+export function listFiles(root: string, since: number, cap = 4000, deep = 6, skip: RegExp = SKIP) {
+  const out: { path: string; at: number; size: number; type: string; born: number }[] = [];
   let seen = 0;
   const walk = (dir: string, depth: number) => {
     for (const d of ls(dir)) {
       if (seen > 20000 || out.length >= cap) return;
       if (d.name.startsWith(".") || d.isSymbolicLink()) continue;
       const p = path.join(dir, d.name);
-      if (d.isDirectory()) { if (depth < 6 && !SKIP.test(d.name)) walk(p, depth + 1); continue; }
+      if (d.isDirectory()) { if (depth < deep && !skip.test(d.name)) walk(p, depth + 1); continue; }
       if (!d.isFile()) continue;
       seen++;
       const type = typeOf(d.name);
       if (!type || DULL.test(d.name)) continue;
       const st = safe(() => fs.statSync(p), null as fs.Stats | null);
-      if (st && st.mtimeMs >= since && st.size > 0) out.push({ path: p, at: Math.round(st.mtimeMs), size: st.size, type });
+      if (st && st.mtimeMs >= since && st.size > 0) out.push({ path: p, at: Math.round(st.mtimeMs), size: st.size, type, born: Math.round(Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs)) });
     }
   };
   walk(root, 0);
+  return out;
+}
+
+const part = (file: string, from: number, len: number) => safe(() => { const fd = fs.openSync(file, "r"); try { const b = Buffer.alloc(len), n = fs.readSync(fd, b, 0, len, Math.max(0, from)); return b.subarray(0, n); } finally { fs.closeSync(fd); } }, Buffer.alloc(0));
+/** How big a picture is, read from the first bytes of the file. */
+export function sizeOfPicture(b: Buffer): [number, number] | null {
+  if (b.length < 30) return null;
+  if (b.readUInt32BE(0) === 0x89504e47) return [b.readUInt32BE(16), b.readUInt32BE(20)];
+  if (b.toString("latin1", 0, 3) === "GIF") return [b.readUInt16LE(6), b.readUInt16LE(8)];
+  if (b.toString("latin1", 0, 2) === "BM") return [Math.abs(b.readInt32LE(18)), Math.abs(b.readInt32LE(22))];
+  if (b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP") {
+    const k = b.toString("latin1", 12, 16);
+    if (k === "VP8X") return [1 + b.readUIntLE(24, 3), 1 + b.readUIntLE(27, 3)];
+    if (k === "VP8 ") return [b.readUInt16LE(26) & 0x3fff, b.readUInt16LE(28) & 0x3fff];
+    if (k === "VP8L") { const v = b.readUInt32LE(21); return [1 + (v & 0x3fff), 1 + ((v >> 14) & 0x3fff)]; }
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) { i++; continue; }
+      const m = b[i + 1];
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
+      if (m === 0xd8 || (m >= 0xd0 && m <= 0xd7) || m === 0x01 || m === 0xff) { i += m === 0xff ? 1 : 2; continue; }
+      i += 2 + b.readUInt16BE(i + 2);
+    }
+  }
+  return null;
+}
+/** How long a video or sound file runs, in seconds, from the film header an MP4, MOV or M4A file carries. */
+export function lengthOf(b: Buffer): number {
+  const i = b.indexOf("mvhd", 0, "latin1");
+  if (i < 0 || i + 32 > b.length) return 0;
+  const v1 = b[i + 4] === 1, scale = b.readUInt32BE(i + (v1 ? 24 : 16)), dur = v1 ? Number(b.readBigUInt64BE(i + 28)) : b.readUInt32BE(i + 20);
+  return scale ? Math.round(dur / scale) : 0;
+}
+/** The plain facts about one made file: picture size, words, pages, running time. Only small reads, and nothing is kept but the numbers. */
+export function factsOf(file: string, type: string, size: number) {
+  const out: { dims?: string; words?: number; rows?: number; pages?: number; secs?: number } = {};
+  if (type === "image") { const d = sizeOfPicture(part(file, 0, 262144)); if (d && d[0] > 0 && d[1] > 0) out.dims = d[0] + " × " + d[1]; }
+  else if ((type === "video" || type === "audio") && /\.(mp4|mov|m4v|m4a)$/i.test(file)) { const secs = lengthOf(part(file, 0, 262144)) || lengthOf(part(file, size - 2097152, 2097152)); if (secs) out.secs = secs; }
+  else if (/\.(md|mdx|txt|html?|tex|rtf)$/i.test(file) && size <= 2097152) { const t = part(file, 0, size).toString("utf8"); out.words = (( /\.html?$/i.test(file) ? t.replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ") : t).match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).length; }
+  else if (/\.csv$/i.test(file) && size <= 4194304) out.rows = Math.max(0, part(file, 0, size).toString("utf8").split(/\r?\n/).filter((l) => l.trim()).length - 1);
+  else if (/\.pdf$/i.test(file) && size <= 20971520) { const n = (part(file, 0, size).toString("latin1").match(/\/Type\s*\/Page(?![a-zA-Z])/g) || []).length; if (n) out.pages = n; }
   return out;
 }
 
@@ -252,7 +316,8 @@ const pretty = (dir: string) => { const n = path.basename(dir).replace(/[-_]+/g,
 export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] | false) {
   const since = now - 14 * DAY, roots = rootsIn || findRoots(since);
   // `false` means the owner switched "Made for" off: no session is opened at all.
-  const sessions = sessionsIn === false ? [] : sessionsIn || (rootsIn ? [] : findSessions(since - DAY));
+  const sessions = sessionsIn === false ? [] : sessionsIn || (rootsIn ? [] : findSessions(since - DAY, home(), roots.map((r) => r.dir)));
+  const sidOf = (x: Session) => "s" + crypto.createHash("sha1").update(x.ai + "|" + x.dir + "|" + x.start).digest("hex").slice(0, 10);
   const byDir = new Map<string, Root[]>();
   for (const r of roots) byDir.set(r.dir, [...(byDir.get(r.dir) || []), r]);
   // A folder inside another found folder is listed once, under the deeper one.
@@ -271,25 +336,41 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
       const file = path.basename(f.path);
       // Code, a project's own notes and icons, and tiny pictures are part of building it, not something made to be looked at.
       if (f.type === "code" || PART_OF_CODE.test(file) || (f.type === "image" && f.size < 3000)) { p.code++; p.codeAt = Math.max(p.codeAt, Math.min(f.at, now)); continue; }
-      const from = sessionFor(f.path, f.at, sessions);
+      const hit = sessionHow(f.path, f.at, sessions), from = hit?.s;
       p.made++;
-      items.push({ id: idOf(f.path), title: nameOf(f.path, f.type, p.name), file, type: f.type, ai: from?.ai || ai, project: p.name, path: f.path, at: Math.min(f.at, now), size: f.size, ...(from ? { why: from.ask } : {}) });
+      items.push({ id: idOf(f.path), title: nameOf(f.path, f.type, p.name), file, type: f.type, ai: from?.ai || ai, project: p.name, path: f.path, rel: path.dirname(path.relative(home2, f.path)).replace(/^\.$/, ""), at: Math.min(f.at, now), born: Math.min(f.born, now), size: f.size,
+        ...(from ? { why: from.ask, sid: sidOf(from), sFrom: from.start, sTo: from.end, how: hit!.how } : {}) });
     }
   }
-  const media = items.filter((x) => x.type === "image" || x.type === "video").sort((a, b) => b.at - a.at).slice(0, 500);
-  const rest = items.filter((x) => x.type !== "image" && x.type !== "video").sort((a, b) => b.at - a.at).slice(0, 500);
+  // An AI opened in the home folder, or in Desktop, Documents or Downloads: only what was saved while it was open there.
+  const places = new Map<string, Session[]>();
+  for (const x of sessions) if (sharedPlace(x.dir)) places.set(x.dir, [...(places.get(x.dir) || []), x]);
+  for (const [dir, here] of places) {
+    const name = path.resolve(dir) === path.resolve(home()) ? "Home folder" : pretty(dir);
+    for (const f of listFiles(dir, since, 4000, path.resolve(dir) === path.resolve(home()) ? 1 : 3, /^(node_modules|dist|build|out|target|vendor|venv|env|__pycache__|coverage|tmp|temp|cache|logs?|Pods|DerivedData|bower_components|site-packages|Library|AppData|Applications)$/i)) {
+      if (taken.has(f.path) || f.type === "code" || PART_OF_CODE.test(path.basename(f.path)) || (f.type === "image" && f.size < 3000)) continue;
+      const from = here.filter((x) => x.start - 2 * 60000 <= f.at && f.at <= x.end + 10 * 60000).sort((a, b) => b.start - a.start)[0];
+      if (!from) continue;
+      taken.add(f.path);
+      items.push({ id: idOf(f.path), title: nameOf(f.path, f.type, name), file: path.basename(f.path), type: f.type, ai: from.ai, project: name, path: f.path, rel: path.dirname(path.relative(dir, f.path)).replace(/^\.$/, ""), at: Math.min(f.at, now), born: Math.min(f.born, now), size: f.size, why: from.ask, sid: sidOf(from), sFrom: from.start, sTo: from.end, how: "live" });
+    }
+  }
+  const seenMedia = (x: any) => x.type === "image" || x.type === "video" || x.type === "audio";
+  const media = items.filter(seenMedia).sort((a, b) => b.at - a.at).slice(0, 3000);
+  const rest = items.filter((x) => !seenMedia(x)).sort((a, b) => b.at - a.at).slice(0, 3000);
+  for (const x of [...media, ...rest]) Object.assign(x, factsOf(x.path, x.type, x.size));
   return {
-    when: now, why: sessionsIn !== false, items: [...media, ...rest].sort((a, b) => b.at - a.at),
+    when: now, v: 2, why: sessionsIn !== false, items: [...media, ...rest].sort((a, b) => b.at - a.at),
     code: [...projects.values()].filter((p) => p.code > 0).map((p) => ({ project: p.name, ai: [...p.ai].join(" and "), files: p.code, at: p.codeAt, dir: p.dir })).sort((a, b) => b.at - a.at).slice(0, 60),
     roots: [...projects.values()].map((p) => ({ name: p.name, ai: [...p.ai].join(" and "), dir: p.dir })),
   };
 }
 
-const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml", avif: "image/avif" };
-const VIDEO: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm" };
+const MIME: Record<string, string> = { bmp: "image/bmp", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml", avif: "image/avif" };
+const VIDEO: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", flac: "audio/flac" };
 /** A video from the list, so it can be played where it is listed. Only files the scan found. */
 export function videoFile(made: any, id: string) {
-  const it = (made?.items || []).find((x: any) => x.id === id && x.type === "video");
+  const it = (made?.items || []).find((x: any) => x.id === id && (x.type === "video" || x.type === "audio"));
   const type = it && VIDEO[path.extname(it.path).slice(1).toLowerCase()];
   const st = it && safe(() => fs.statSync(it.path), null as fs.Stats | null);
   return type && st && st.isFile() ? { path: it.path as string, type, size: st.size } : null;
@@ -313,7 +394,7 @@ export function readPicture(made: any, id: string) {
 }
 
 /** Kinds of file that are safe to hand to the computer's default app. Anything that could run as a program opens its folder instead. */
-const OPENABLE = /\.(png|jpe?g|webp|gif|avif|mp4|mov|webm|m4v|pdf|md|txt|csv|docx?|pptx?|xlsx?|html?)$/i;
+const OPENABLE = /\.(png|jpe?g|webp|gif|avif|bmp|heic|tiff?|mp4|mov|webm|m4v|mkv|avi|mp3|wav|m4a|aac|ogg|flac|pdf|md|txt|csv|docx?|pptx?|xlsx?|html?)$/i;
 const start = (cmd: string, args: string[]) => new Promise<void>((resolve) => { const c = execFile(cmd, args, { windowsHide: false }, () => resolve()); c.on("error", () => resolve()); setTimeout(resolve, 1500); });
 
 /** Hands one file to the computer: its own app for a document or picture, its folder for anything else. */
