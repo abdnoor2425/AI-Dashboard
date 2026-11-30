@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import zlib from "node:zlib";
-import { dayOf, networksFor, numberOf, socialFromJson, socialFromTables, tableFromText, tableOf } from "../lib/social-file.ts";
+import { dayOf, isReport, mergeSocial, networksFor, numberOf, socialFromJson, socialFromReport, socialFromTables, tableFromText, tableOf } from "../lib/social-file.ts";
 import { newestFile, readSocial, refreshSocial, saveUpload, sheetsOf, socialFolder } from "../lib/server/social-file.ts";
 import { handle } from "../lib/api.ts";
 import { makeState, makeWorkspace } from "../lib/sample.ts";
@@ -126,4 +126,58 @@ test("the Metricool folder: the newest file is shown, a bad one says why, and th
   assert.equal(await refreshSocial(ws, home), false);
   // Sample workspaces never read the folder.
   assert.equal(await refreshSocial(state.workspaces.main, home), false);
+});
+
+// A Metricool report saved as PDF, page by page, in the order the words come out of the file: numbers, date range, page title, account.
+const RANGE = "01 Nov 26 - 29 Nov 26", page = (body: string[], title: string) => [...body, RANGE, title, "Platewise"].join("\n");
+const reportPages = () => [
+  "Social Media Insights\nPlatewise",
+  page(["1300", "+4.00%", "Instagram", "1200", "+5.00%", "Youtube", "100", "+0.00%"], "Followers"),
+  page(["5000", "+25.00%", "Instagram", "4000", "+100.00%", "Youtube", "1000", "-50.00%"], "Impressions"),
+  page(["90", "Instagram", "80", "Youtube", "10"], "Interactions"),
+  page(["3", "Instagram", "2", "Youtube", "1"], "Posts"),
+  page(["Showing 3 posts sorted by impressions", "Published Type Text Impressions Interactions", "Nov 18, 2026", "3:08 PM Five dinners from one tray Go 900 40", "Nov 12, 2026", "9:00 AM", "How we plan a week of meals in ten", "minutes... Go 700 30", "Nov 20, 2026", "6:30 PM Knife skills in sixty seconds Go 400 10"], "Ranking of posts"),
+  page(["Followers", "1200", "+5.00%", "Total content", "2", "Acquired", "70", "Lost", "13"], "Community growth"),
+  page(["Women 61.5%", "Men 30.5%", "Other 8.0%", "Unknown 0.0%"], "Gender"),
+  page(["Published Type Text Impressions Likes Comments", "Nov 18, 2026", "3:08 PM Five dinners from one tray Go 900 35 5", "Nov 12, 2026", "9:00 AM How we plan a week of meals in ten minutes... Go 700 30 -"], "Ranking of posts"),
+  page(["Subscribers", "100", "+0.00%", "Total content", "1"], "Community growth"),
+  page(["Views", "1000", "-50.00%", "Watch time", "320"], "Views in period"),
+  page(["Published Type Text Views Likes", "Nov 20, 2026", "6:30 PM Knife skills in sixty seconds Go 400 10"], "Ranking of published videos"),
+];
+
+test("a Metricool PDF report gives every network, every number, the posts and the audience", () => {
+  assert.equal(isReport(reportPages()), true);
+  assert.equal(isReport(["Instagram followers 12,840", "Reach 48,210"]), false);
+  const f = socialFromReport(reportPages(), "platewise.pdf", 5);
+  const [ig, yt] = f.brands[""];
+  assert.equal(f.kind, "report");
+  assert.deepEqual([f.from, f.to], [Date.UTC(2026, 10, 1), Date.UTC(2026, 10, 29)]);
+  assert.deepEqual(f.brands[""].map((n) => [n.id, n.followers, n.reach, n.reachPrev, n.interactions, n.posts]), [["instagram", 1200, 4000, 2000, 80, 2], ["youtube", 100, 1000, 2000, 10, 1]]);
+  assert.deepEqual([f.totals!.followers.value, f.totals!.followers.pct, f.totals!.impressions.value, f.totals!.interactions.pct, f.totals!.posts.value], [1300, 4, 5000, null, 3]);
+  assert.deepEqual(ig.groups!.map((g) => g.title), ["Community growth"]);
+  assert.deepEqual(ig.groups![0].items.map((s) => [s.label, s.value, s.pct]), [["Followers", 1200, 5], ["Total content", 2, null], ["Acquired", 70, null], ["Lost", 13, null]]);
+  assert.deepEqual(ig.lists, [{ title: "Gender", rows: [["Women", 61.5], ["Men", 30.5], ["Other", 8], ["Unknown", 0]] }]);
+  assert.deepEqual(ig.top!.map((p) => [p.text, p.views, p.interactions, p.when]), [["Five dinners from one tray", 900, 40, "Nov 18, 3:08 PM"], ["How we plan a week of meals in ten minutes…", 700, 30, "Nov 12, 9:00 AM"]]);
+  assert.deepEqual(ig.top![1].stats, [["Impressions", "700"], ["Likes", "30"]]);
+  assert.deepEqual(yt.groups!.map((g) => g.title), ["Community growth", "Views in period"]);
+  assert.deepEqual(yt.top!.map((p) => [p.text, p.views]), [["Knife skills in sixty seconds", 400]]);
+  assert.deepEqual(f.top!.map((p) => [p.network, p.views]), [["Instagram", 900], ["Instagram", 700], ["YouTube", 400]]);
+});
+
+test("every file in the folder counts: one file per network adds up, and a newer file replaces an older one for the same network", () => {
+  const a = socialFromTables([tableOf("Network,Followers,Reach\nInstagram,100,10\nTikTok,40,4\n")], "a.csv", 1);
+  const b = socialFromTables([tableOf("Network,Followers,Reach\nInstagram,120,30\nYouTube,9,90\n")], "b.csv", 2);
+  const m = mergeSocial([a, b])!;
+  assert.deepEqual(m.brands[""].map((n) => [n.id, n.followers, n.reach]).sort(), [["instagram", 120, 30], ["tiktok", 40, 4], ["youtube", 9, 90]]);
+  assert.deepEqual(m.files!.map((x) => x.name), ["b.csv", "a.csv"]);
+  assert.equal(mergeSocial([]), null);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "aid-soc-")), dir = socialFolder("w1", home);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "instagram.csv"), "Network,Followers,Reach\nInstagram,100,10\n");
+  fs.writeFileSync(path.join(dir, "tiktok.csv"), "Network,Followers,Reach\nTikTok,40,4\n");
+  fs.writeFileSync(path.join(dir, "notes.csv"), "Name,Email\nDana,dana@example.com\n");
+  const ws: any = { id: "w1" };
+  return refreshSocial(ws, home).then(() => {
+    assert.deepEqual(ws.socialFile.brands[""].map((n: any) => n.id).sort(), ["instagram", "tiktok"]);
+  });
 });

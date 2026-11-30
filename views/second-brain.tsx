@@ -183,7 +183,7 @@ function Home() {
   const head = (
     <>
       <SampleTag show={b.sample} />
-      {!app.boot.clientStarter && <Link className="btn" href="/second-brain/edit"><Icon name="edit" size={15} />Edit sources</Link>}
+      {!app.boot.clientStarter && <Link className="btn" href="/brain/edit"><Icon name="edit" size={15} />Edit sources</Link>}
     </>
   );
   if (!b.brain || !b.facts) return <Page title="Second Brain" sub={`Everything ${name} knows, connected.`} actions={head}>{b.error ? <div className="card"><Empty art="connect" title="The Second Brain did not load"><p>{b.error}</p><button className="btn tinted" style={{ marginTop: 10 }} onClick={b.reload}>Try again</button></Empty></div> : <div className="brain-card" style={{ height: 560 }} role="status" aria-label="Loading" />}</Page>;
@@ -197,7 +197,7 @@ function Home() {
   return (
     <Page title="Second Brain" sub={`Your WorkOS, drawn. Every project, the files inside it and how they connect. Pick a project to open it.`} actions={head}>
       {b.sample && !b.preview && (
-        <Link href="/second-brain/edit" className="notice glass rise" style={{ marginBottom: 16 }}><span style={{ color: "var(--accent)", display: "flex" }}><Icon name="plus" size={18} /></span><span style={{ flex: 1 }}>This is a sample WorkOS. Connect your own and this globe becomes your projects and files.</span><Icon name="chevron" size={15} className="chev" /></Link>
+        <Link href="/brain/edit" className="notice glass rise" style={{ marginBottom: 16 }}><span style={{ color: "var(--accent)", display: "flex" }}><Icon name="plus" size={18} /></span><span style={{ flex: 1 }}>This is a sample WorkOS. Connect your own and this globe becomes your projects and files.</span><Icon name="chevron" size={15} className="chev" /></Link>
       )}
       <div className={"brain-card rise" + (proj ? " focused" : "") + (proj || node ? " with-panel" : "")}>
         <div className="brain-top">
@@ -318,6 +318,7 @@ function Edit() {
   const [busy, setBusy] = useState("");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [remove, setRemove] = useState("");
+  const [read, setRead] = useState<{ name: string; files: number; heavy: number; projects: [string, number][] } | null>(null);
   const locked = b.preview;
   const shown = b.preview ? b.brain : b.real; // on a real dashboard, never list the sample as if it were connected
   const sources = shown?.sources || [];
@@ -325,7 +326,17 @@ function Edit() {
 
   async function change(body: any, done: string) {
     setBusy(body.action + (body.sourceId || "") + (body.path || "")); setMsg(null);
-    try { await api("brain", { body: { workspaceId: b.workspaceId, ...body } }); setMsg({ ok: true, text: done }); setRemove(""); if (body.action === "connect") { setPath(""); setName(""); setBrowse(false); } }
+    try {
+      const r: Brain = await api("brain", { body: { workspaceId: b.workspaceId, ...body } });
+      setMsg({ ok: true, text: done }); setRemove(""); b.reload();
+      window.dispatchEvent(new CustomEvent("aid:brain")); // the map reads the folders again the next time it shows
+      if (body.action === "connect") {
+        setPath(""); setName(""); setBrowse(false);
+        // Show what was read, then open the map, so adding a folder always ends at the brain itself.
+        const src = r.sources[r.sources.length - 1], mine = r.projects.filter((p) => p.sourceId === src?.id);
+        setRead({ name: src?.name || "Your folder", files: src?.fileCount || 0, heavy: (src as any)?.heavy || 0, projects: mine.map((p) => [p.name, p.files] as [string, number]).sort((x, y) => x[0].localeCompare(y[0])) });
+      }
+    }
     catch (e: any) { setMsg({ ok: false, text: e?.message || "That did not work." }); }
     finally { setBusy(""); }
   }
@@ -338,9 +349,18 @@ function Edit() {
 
   return (
     <Page title="Edit Second Brain" sub="Add or remove what your Second Brain reads. It only ever reads. Nothing here changes, moves or uploads your files."
-      actions={<Link className="btn" href="/second-brain"><span style={{ display: "flex", transform: "rotate(180deg)" }}><Icon name="chevron" size={14} /></span>Back to the globe</Link>}>
+      actions={<Link className="btn" href="/brain"><span style={{ display: "flex", transform: "rotate(180deg)" }}><Icon name="chevron" size={14} /></span>Back to the globe</Link>}>
       {locked && <div className="notice glass" style={{ marginBottom: 16 }}><span style={{ color: "var(--accent)", display: "flex" }}><Icon name="eye" size={18} /></span><span style={{ flex: 1 }}>This preview shows a sample WorkOS. On your own computer, these buttons connect your real folders.</span></div>}
-      {msg && <p role={msg.ok ? "status" : "alert"} className={"brain-msg" + (msg.ok ? " ok" : "")}>{msg.text}</p>}
+      {msg && !read && <p role={msg.ok ? "status" : "alert"} className={"brain-msg" + (msg.ok ? " ok" : "")}>{msg.text}</p>}
+      {read && (
+        <div className="card pad brain-read rise" role="status">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <div><div className="t-head">{read.name} is in your Second Brain</div><div className="row-sub">{read.projects.length} {read.projects.length === 1 ? "project" : "projects"} and {read.files.toLocaleString()} files were read.{read.heavy ? ` ${read.heavy} install and build ${read.heavy === 1 ? "folder was" : "folders were"} left out, such as node_modules.` : ""}</div></div>
+            <span className="flex gap-2 flex-wrap"><Link className="btn primary" href="/brain"><Icon name="second-brain" size={15} />Open your Second Brain</Link><button className="btn" onClick={() => setRead(null)}>Add another folder</button></span>
+          </div>
+          <div className="brain-read-list">{read.projects.map(([n, f]) => <span key={n}><Icon name="files" size={14} /><b>{n}</b><em>{f.toLocaleString()} {f === 1 ? "file" : "files"}</em></span>)}</div>
+        </div>
+      )}
 
       <Section title="Where it reads from" action={<span className="t-foot">{sources.length} of 8 sources</span>}>
         <div className="card group">

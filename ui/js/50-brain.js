@@ -1,22 +1,26 @@
 /* ---------- Second Brain: every file a point, three shapes, data flowing along the links ---------- */
 /* The map is built from the folders connected on the Edit page: a project is an area, a folder inside it is a hub, a file is a point. */
-const BCOL=[['#EBC57C','#B37A14'],['#FF9A6B','#D5571F'],['#FF7FB2','#C93474'],['#B9A2FF','#6548D8'],['#8AD4FF','#1877BD'],['#5FE0B0','#0C8A66'],['#EDEBE5','#59606E']];
+/* One colour for each project. The first seven are the map's own; the rest keep every further project apart from its neighbours. */
+const BCOL=[['#EBC57C','#B37A14'],['#FF9A6B','#D5571F'],['#FF7FB2','#C93474'],['#B9A2FF','#6548D8'],['#8AD4FF','#1877BD'],['#5FE0B0','#0C8A66'],['#EDEBE5','#59606E'],
+  ['#F2E36B','#8F7A00'],['#FF8A8A','#C22F2F'],['#E59BFF','#9B2FC2'],['#8FA8FF','#3350C9'],['#6FE3E8','#0B7F86'],['#A6E67A','#3F8A12'],['#FFB98A','#B5601A'],['#F7A8D8','#B03A86'],
+  ['#C9B8FF','#5A3FB8'],['#9CD0C0','#2C7A66'],['#D8C29A','#7F6330'],['#FF9FC0','#B8325F'],['#A8C4E8','#3C679C'],['#C8E09A','#5F7A1E'],['#E8B0A0','#9A4A36'],['#B0B8C8','#4A5468'],['#F0D0FF','#7A3FA0']];
+const BMAX=BCOL.length,bStep=m=>[3,5,7,11,13].find(q=>m%q)||1;
 const BCAP=1400;
-let AREAS=BCOL.map(c=>['',c[0],c[1],0,0,null]),NB=0,HUBS=BCOL.map(()=>[]),RF=BCOL.map(()=>[]),RFN=BCOL.map(()=>[]),bLive=[0],bNode=[],bReal=[];
+let AREAS=BCOL.slice(0,7).map(c=>['',c[0],c[1],0,0,null]),NB=0,HUBS=AREAS.map(()=>[]),RF=AREAS.map(()=>[]),RFN=AREAS.map(()=>[]),bLive=[0],bNode=[],bReal=[],SEG=[];
 let BI={root:'Second Brain',files:0,shown:0,projects:0,connections:0,sources:[],weeks:[],week:0,sep:'/',when:0,links:[],src:new Map()};
 function bPrep(d){
   const files=d.nodes.filter(n=>n.kind==='file'),srcOf=new Map(d.sources.map(s=>[s.id,s])),pById=new Map(d.projects.map(p=>[p.id,p])),by=new Map();
   files.forEach(n=>{(by.get(n.project)||by.set(n.project,[]).get(n.project)).push(n)});
   const groups=[...by].map(([id,list])=>{const p=pById.get(id),s=srcOf.get(list[0].sourceId);return {name:p&&p.path?p.name:(s?s.name:'Files')+' · top level',path:p?p.path:'',src:s,list}}).sort((a,b)=>b.list.length-a.list.length);
-  const top=groups.slice(0,groups.length>7?6:7),rest=groups.slice(top.length),k=Math.min(1,BCAP/Math.max(1,files.length));
+  const top=groups.slice(0,groups.length>BMAX?BMAX-1:BMAX),rest=groups.slice(top.length),k=Math.min(1,BCAP/Math.max(1,files.length));
   const fold6=(fl,word)=>{fl.sort((a,b)=>b.list.length-a.list.length);if(fl.length<=6)return fl;const more=fl.slice(5);return fl.slice(0,5).concat({name:word+' ('+more.length+')',key:null,list:[].concat(...more.map(m=>m.list))})};
   const areas=top.map(g=>{const pre=g.path?g.path+'/':'',fm=new Map();
     g.list.forEach(n=>{const rel=n.path.startsWith(pre)?n.path.slice(pre.length):n.path,seg=rel.split('/'),key=seg.length>1?seg[0]:'';(fm.get(key)||fm.set(key,[]).get(key)).push(n)});
     return {g,fl:fold6([...fm].map(([key,list])=>({name:key||'Top level of '+g.name,key,list})),'Other folders')}});
   if(rest.length)areas.push({other:true,g:{name:'Other projects',path:'',src:null,list:[].concat(...rest.map(g=>g.list))},fl:fold6(rest.map(g=>({name:g.name,key:g.path,src:g.src,list:g.list})),'More projects')});
-  AREAS=BCOL.map((c,a)=>{const A=areas[a];return A?[A.g.name,c[0],c[1],0,A.g.list.length,A]:['',c[0],c[1],0,0,null]});
-  HUBS=BCOL.map(()=>[]);RF=BCOL.map(()=>[]);RFN=BCOL.map(()=>[]);
-  areas.forEach((A,a)=>{HUBS[a]=A.fl.map(x=>x.name);RFN[a]=A.fl.map(x=>x.list.length);RF[a]=A.fl.map(x=>x.list.slice().sort((p,q)=>q.modifiedAt-p.modifiedAt).slice(0,Math.max(1,Math.round(x.list.length*k))));AREAS[a][3]=RF[a].reduce((s,l)=>s+l.length,0)+HUBS[a].length});
+  AREAS=BCOL.slice(0,Math.max(7,areas.length)).map((c,a)=>{const A=areas[a];return A?[A.g.name,c[0],c[1],0,A.g.list.length,A]:['',c[0],c[1],0,0,null]});
+  HUBS=AREAS.map(()=>[]);RF=AREAS.map(()=>[]);RFN=AREAS.map(()=>[]);SEG=[];for(let i=0;i<=AREAS.length*3;i++)SEG.push([]);
+  areas.forEach((A,a)=>{HUBS[a]=A.fl.map(x=>x.name);RFN[a]=A.fl.map(x=>x.list.length);const ka=Math.max(k,Math.min(1,14/Math.max(1,A.g.list.length)));RF[a]=A.fl.map(x=>x.list.slice().sort((p,q)=>q.modifiedAt-p.modifiedAt).slice(0,Math.max(1,Math.round(x.list.length*ka))));AREAS[a][3]=RF[a].reduce((s,l)=>s+l.length,0)+HUBS[a].length});
   NB=AREAS.reduce((s,a)=>s+a[3],0);bLive=AREAS.map((a,i)=>a[3]?i:-1).filter(i=>i>=0);if(!bLive.length)bLive=[0];
   const seen=new Set(),links=[];d.links.forEach(l=>{if(l.kind==='contains')return;const key=l.source<l.target?l.source+'>'+l.target:l.target+'>'+l.source;if(seen.has(key))return;seen.add(key);links.push([l.source,l.target])});
   const now=Date.now(),weeks=Array(12).fill(0);files.forEach(n=>{const w=Math.floor((now-n.modifiedAt)/6048e5);if(w>=0&&w<12)weeks[11-w]++});
@@ -27,9 +31,11 @@ function bReset(){B.ready=false;bLk={};GH={};bHubI=[];pulses=[];waves=[];B.sel=B
 function bShow(){const ok=NB>0;$('#bstage').classList.toggle('empty',!ok);$('#bOff').hidden=ok;
   if(ok){$('#bFiles').textContent=fmt(BI.files);$('#bAreas').textContent=BI.projects;$('#bLinks').textContent=fmt(BI.connections);brainBuild();return}
   $('#bOff').innerHTML=`<div class="sphere" style="--glow:${GLOW['--gold']}">${ic('brain')}</div><div class="eyebrow"><b>Second Brain</b> &nbsp;·&nbsp; ${BI.sources.length?'no files found yet':'not connected yet'}</div><h3 class="h2">${BI.sources.length?'Your folder is connected, <em>and still empty.</em>':'Connect your WorkOS <em>to see it alive.</em>'}</h3><p class="lede">${BI.sources.length?'No readable file was found in the connected folder. Add files, or connect another folder.':'Point the dashboard at your WorkOS folder, or any project folder. Every project becomes an area, every file a point, and every link between files a line.'}</p><a class="btn" href="#brain/edit">${ic('spark')}${BI.sources.length?'Edit sources':'Connect a folder'}</a><p class="ce-note">${LOCK}Only names and links are mapped. Your files stay on this computer.</p>`}
-function brainInit(force){if(bBusy||!BOOT.workspace)return;if(bSig!==null&&!force&&Date.now()-bAt<20000)return;bBusy=true;
+function brainInit(force){if(bBusy||!BOOT.workspace)return;if(bSig!==null&&!force&&Date.now()-bAt<4000)return;bBusy=true;
   getJSON('brain?workspaceId='+encodeURIComponent(BOOT.workspace.id)).then(d=>{bAt=Date.now();const sig=d.sources.map(s=>s.id+':'+s.indexedAt).join()+'|'+d.nodes.length+'|'+d.links.length;if(sig===bSig)return;bSig=sig;bReset();bPrep(d);bShow()}).catch(e=>toast(e.message)).finally(()=>{bBusy=false})}
 const brainFresh=()=>{if(!$('#p-brain').hidden)brainInit()};
+/* a folder was added, read again or removed on the Edit page: the next look at the map reads the index again */
+addEventListener('aid:brain',()=>{bAt=0;brainFresh()});
 const SHAPES=[['sphere','Sphere'],['galaxy','Galaxy'],['brain','Brain']],SVIEW={sphere:.2,galaxy:.98,brain:.14};
 const B={ready:false,shape:'sphere',linkShape:'sphere',gA:0,yawT:null,yaw:.5,pitch:.2,tp:.2,zoom:1,vy:.0018,drag:false,hover:-1,sel:-1,iso:-1,fold:-1,peek:-1,zt:0,q:'',flow:true,names:true,mt:9,linkA:1,coreK:1,links:null,adj:null};
 let bCen,GH={},bArea,bSize,bName,bHub,bLab,bPos={},bLk={},bCur,bFrom,bDelay,bScr,bVis,bHot,bOrder,bNb,bMatch,pulses=[],waves=[],sprites=[],pSprite,bx,ptr={x:-999,y:-999,in:false},nextWave=3;
@@ -55,18 +61,18 @@ function brainBuild(){if(B.ready||!NB)return;B.ready=true;const N=NB,r=rng(77),g
   bArea=new Uint8Array(N);bSize=new Float32Array(N);bName=new Array(N);bHub=new Uint8Array(N);bLab=new Uint8Array(N);bCur=new Float32Array(N*3);bFrom=new Float32Array(N*3);bDelay=new Float32Array(N);bScr=new Float32Array(N*4);bVis=new Float32Array(N).fill(1);bHot=new Float32Array(N);bOrder=new Uint16Array(N);bNb=new Uint8Array(N);bMatch=new Uint8Array(N);
   /* sphere: each area owns one region of the surface */
   const pts=[];for(let i=0;i<N;i++)pts.push(fib(N,i));
-  const cen=bCen=AREAS.map((_,i)=>fib(7,(i*3)%7));
+  const MA=AREAS.length,many=MA>7,rings=Math.ceil(MA/4);const cen=bCen=AREAS.map((_,i)=>fib(MA,(i*bStep(MA))%MA));
   const lists=cen.map(c=>pts.map((p,i)=>[i,(p[0]-c[0])**2+(p[1]-c[1])**2+(p[2]-c[2])**2]).sort((a,b)=>a[1]-b[1]).map(v=>v[0]));
   const owner=new Int8Array(N).fill(-1),need=AREAS.map(a=>a[3]),at=AREAS.map(()=>0);
-  for(let left=N;left>0;left--){let best=0,bv=-1;for(let a=0;a<7;a++){const v=need[a]/AREAS[a][3];if(v>bv){bv=v;best=a}}while(owner[lists[best][at[best]]]!==-1)at[best]++;owner[lists[best][at[best]]]=best;need[best]--}
+  for(let left=N;left>0;left--){let best=0,bv=-1;for(let a=0;a<MA;a++){if(!AREAS[a][3])continue;const v=need[a]/AREAS[a][3];if(v>bv){bv=v;best=a}}while(owner[lists[best][at[best]]]!==-1)at[best]++;owner[lists[best][at[best]]]=best;need[best]--}
   const S=new Float32Array(N*3),G=new Float32Array(N*3),BR=new Float32Array(N*3),lobeOf=[0,1,2,3,6,4,5],per=AREAS.map(()=>[]);
   for(let i=0;i<N;i++){const a=owner[i];bArea[i]=a;bOrder[i]=i;bDelay[i]=r()*.4;const inner=r()<.12,k=inner?.28+r()*.55:.96+r()*.07;S[i*3]=pts[i][0]*k;S[i*3+1]=pts[i][1]*k;S[i*3+2]=pts[i][2]*k;
     const u=r();bSize[i]=u<.66?1:u<.9?1.5:2.1;if(!inner)per[a].push(i);
-    let rr,th,y;if(a===6){rr=Math.pow(r(),1.7)*.34;th=r()*6.2832;y=gs()*.07*(1-rr*2)}else{const arm=a%4,outer=a>=4;rr=outer?.84+r()*.5:.2+Math.pow(r(),.8)*.66;th=arm*1.5708+rr*2.7+gs()*.15/(.35+rr);y=gs()*.028}
+    let rr,th,y;if(many){/* each project is its own cluster, strung along the four arms from the centre out */const arm=a%4,ring=a/4|0;rr=clamp(.2+(ring+.5)/rings*1.08+gs()*.3/rings,.08,1.42);th=arm*1.5708+rr*2.7+gs()*.11/(.35+rr);y=gs()*.03}else if(a===6){rr=Math.pow(r(),1.7)*.34;th=r()*6.2832;y=gs()*.07*(1-rr*2)}else{const arm=a%4,outer=a>=4;rr=outer?.84+r()*.5:.2+Math.pow(r(),.8)*.66;th=arm*1.5708+rr*2.7+gs()*.15/(.35+rr);y=gs()*.028}
     G[i*3]=Math.cos(th)*rr*.96;G[i*3+1]=y;G[i*3+2]=Math.sin(th)*rr*.96;
-    const p=brainPoint(r,lobeOf[a]);BR[i*3]=p[0]*1.24;BR[i*3+1]=(p[1]+.12)*1.24;BR[i*3+2]=p[2]*1.24;}
+    const p=brainPoint(r,lobeOf[a%7]);BR[i*3]=p[0]*1.24;BR[i*3+1]=(p[1]+.12)*1.24;BR[i*3+2]=p[2]*1.24;}
   per.forEach((l,a)=>{bHubI[a]=[];if(l.length<HUBS[a].length){l.length=0;for(let i=0;i<N;i++)if(bArea[i]===a)l.push(i)}
-    HUBS[a].forEach((nm,k)=>{let q=Math.min(l.length-1,Math.floor((k+.5)/HUBS[a].length*l.length)),g=0;while(bHub[l[q]]&&g++<l.length)q=(q+1)%l.length;const i=l[q];bHub[i]=1;bSize[i]=3.3;bName[i]=nm;bHubI[a][k]=i;if(k<(a===0?3:2))bLab[i]=1})});
+    HUBS[a].forEach((nm,k)=>{let q=Math.min(l.length-1,Math.floor((k+.5)/HUBS[a].length*l.length)),g=0;while(bHub[l[q]]&&g++<l.length)q=(q+1)%l.length;const i=l[q];bHub[i]=1;bSize[i]=3.3;bName[i]=nm;bHubI[a][k]=i;if(k<(many?(a<3?1:0):a===0?3:2))bLab[i]=1})});
   bFolders(S);
   bPos={sphere:S,galaxy:G,brain:BR};bCur.set(S);bFrom.set(S);
   B.links=linksFor('sphere');B.adj=bLk.sphere.adj;
@@ -90,9 +96,9 @@ function kickB(){if(reduce)frame(performance.now())}
 function ghost(sh){if(GH[sh])return GH[sh];const r=rng(31),gs=()=>(r()+r()+r()+r()-2)*1.732,n=sh==='brain'?5600:sh==='galaxy'?3000:1700,P=new Float32Array(n*3),A=new Uint8Array(n);
   const LW=[.27,.5,.63,.77,.92,.97,1],LA=[0,1,2,3,5,6,4];
   for(let i=0;i<n;i++){let p,a;
-    if(sh==='brain'){const u=r();let k=0;while(u>LW[k])k++;const lobe=[0,1,2,3,4,5,6][k];a=LA[k];p=brainPoint(r,lobe);p=[p[0]*1.24,(p[1]+.12)*1.24,p[2]*1.24]}
-    else if(sh==='galaxy'){a=r()*7|0;let rr,th,y;if(a===6){rr=Math.pow(r(),1.3)*.42;th=r()*6.2832;y=gs()*.09*(1-rr*1.6)}else{const arm=a%4,outer=a>=4;rr=outer?.8+r()*.62:.16+Math.pow(r(),.8)*.72;th=arm*1.5708+rr*2.7+gs()*.34/(.35+rr);y=gs()*.045}p=[Math.cos(th)*rr*.96,y,Math.sin(th)*rr*.96]}
-    else{p=fib(n,i);let bd=9;a=0;for(let c=0;c<7;c++){const d=(p[0]-bCen[c][0])**2+(p[1]-bCen[c][1])**2+(p[2]-bCen[c][2])**2;if(d<bd){bd=d;a=c}}a=bArea[Math.min(NB-1,Math.round(i/n*NB))]}
+    if(sh==='brain'){const u=r();let k=0;while(u>LW[k])k++;const lobe=[0,1,2,3,4,5,6][k];a=LA[k]+7*(r()*Math.ceil((AREAS.length-LA[k])/7)|0);p=brainPoint(r,lobe);p=[p[0]*1.24,(p[1]+.12)*1.24,p[2]*1.24]}
+    else if(sh==='galaxy'){const MA=AREAS.length;a=r()*MA|0;let rr,th,y;if(MA>7){const arm=a%4,ring=a/4|0,rings=Math.ceil(MA/4);rr=clamp(.2+(ring+.5)/rings*1.08+gs()*.42/rings,.06,1.46);th=arm*1.5708+rr*2.7+gs()*.3/(.35+rr);y=gs()*.045}else if(a===6){rr=Math.pow(r(),1.3)*.42;th=r()*6.2832;y=gs()*.09*(1-rr*1.6)}else{const arm=a%4,outer=a>=4;rr=outer?.8+r()*.62:.16+Math.pow(r(),.8)*.72;th=arm*1.5708+rr*2.7+gs()*.34/(.35+rr);y=gs()*.045}p=[Math.cos(th)*rr*.96,y,Math.sin(th)*rr*.96]}
+    else{p=fib(n,i);let bd=9;a=0;for(let c=0;c<bCen.length;c++){const d=(p[0]-bCen[c][0])**2+(p[1]-bCen[c][1])**2+(p[2]-bCen[c][2])**2;if(d<bd){bd=d;a=c}}a=bArea[Math.min(NB-1,Math.round(i/n*NB))]}
     if(!AREAS[a][3])a=bLive[i%bLive.length];P[i*3]=p[0];P[i*3+1]=p[1];P[i*3+2]=p[2];A[i]=a}
   return GH[sh]={P,A,n}}
 function linksFor(sh){if(bLk[sh])return bLk[sh].L;const P=bPos[sh],N=NB,L=[],seen=new Set(),add=(a,b)=>{if(a===b)return;const k=a<b?a*N+b:b*N+a;if(seen.has(k))return;seen.add(k);L.push(a,b)};
@@ -119,7 +125,7 @@ const FOLD='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wi
 const FILE='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.500 3.500H14l4 4V19a1.500 1.500 0 0 1-1.500 1.500h-9A1.500 1.500 0 0 1 6 19V5a1.500 1.500 0 0 1 1.500-1.500z"/><path d="M14 3.500V8h4"/></svg>';
 /* each folder takes the points nearest its hub, as many as it has files, so a folder is one cluster on the map */
 function bFolders(S){const N=NB;bFold=new Uint8Array(N);bNode=new Array(N).fill(null);bMem=AREAS.map((_,a)=>HUBS[a].map(()=>[]));
-  for(let a=0;a<7;a++){const hs=bHubI[a]||[];if(!hs.length)continue;const pts=[];for(let i=0;i<N;i++)if(bArea[i]===a){if(bHub[i])bFold[i]=hs.indexOf(i);else pts.push(i)}
+  for(let a=0;a<AREAS.length;a++){const hs=bHubI[a]||[];if(!hs.length)continue;const pts=[];for(let i=0;i<N;i++)if(bArea[i]===a){if(bHub[i])bFold[i]=hs.indexOf(i);else pts.push(i)}
     const need=RF[a].map(l=>l.length),tot=need.slice(),own=new Set(),at=hs.map(()=>0);
     const lists=hs.map(h=>pts.map(i=>[i,(S[i*3]-S[h*3])**2+(S[i*3+1]-S[h*3+1])**2+(S[i*3+2]-S[h*3+2])**2]).sort((p,q)=>p[1]-q[1]).map(v=>v[0]));
     for(let left=pts.length;left>0;left--){let best=-1,bv=0;for(let k=0;k<hs.length;k++){const v=need[k]/tot[k];if(v>bv){bv=v;best=k}}if(best<0)break;const L=lists[best];while(own.has(L[at[best]]))at[best]++;const i=L[at[best]];own.add(i);need[best]--;bFold[i]=best;bMem[a][best].push(i)}
@@ -167,7 +173,6 @@ function bPanel(){const el=$('#bInfo');
     if(t.dataset.bf){const p=t.dataset.bf.split(',');return openFold(+p[0],+p[1])}openFile(+t.dataset.bfile,true)};
   el.onpointerover=e=>{const t=e.target.closest('[data-bf],[data-bfile]');let p=-1;if(t){if(t.dataset.bf){const q=t.dataset.bf.split(',');p=bHubI[+q[0]][+q[1]]}else p=+t.dataset.bfile}if(p!==B.peek){B.peek=p;kickB()}};
   el.onpointerleave=()=>{if(B.peek>=0){B.peek=-1;kickB()}}}
-const SEG=[];for(let i=0;i<22;i++)SEG.push([]);
 function drawBrain(t,dt){const cv=$('#bcv'),w=cv.clientWidth,h=cv.clientHeight;if(!w||!h)return;const dpr=Math.min(devicePixelRatio||1,2);
   if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr)}
   const x=bx,N=NB,dark=B.dark,S=bScr,wide=w>900;x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,w,h);
@@ -193,13 +198,13 @@ function drawBrain(t,dt){const cv=$('#bcv'),w=cv.clientWidth,h=cv.clientHeight;i
   if(B.gA>.02){const gh=ghost(B.shape),gp=gh.P;x.globalCompositeOperation=dark?'lighter':'source-over';const gsz=Math.max(1.1,R/330*1.25);
     for(let i=0;i<gh.n;i++){const j=i*3,px=gp[j],py=gp[j+1],pz=gp[j+2],x1=px*cyw+pz*syw,z1=-px*syw+pz*cyw,y1=py*cp-z1*sp,z2=py*sp+z1*cp,pe=F/(F-z2);SEG[gh.A[i]*3+(z2<-.35?0:z2<.3?1:2)].push(cx+x1*R*pe,cy0-y1*R*pe)}
     const GA=dark?[.2,.42,.74]:[.16,.32,.56];
-    for(let key=0;key<21;key++){const g=SEG[key];if(!g.length)continue;const q=gsz*(.85+.35*(key%3));x.beginPath();for(let k=0;k<g.length;k+=2)x.rect(g[k]-q/2,g[k+1]-q/2,q,q);x.fillStyle=B.cols[key/3|0];x.globalAlpha=GA[key%3]*B.gA*(B.iso>=0&&(key/3|0)!==B.iso?.2:1);x.fill();g.length=0}}
+    for(let key=0,KN=AREAS.length*3;key<KN;key++){const g=SEG[key];if(!g.length)continue;const q=gsz*(.85+.35*(key%3));x.beginPath();for(let k=0;k<g.length;k+=2)x.rect(g[k]-q/2,g[k+1]-q/2,q,q);x.fillStyle=B.cols[key/3|0];x.globalAlpha=GA[key%3]*B.gA*(B.iso>=0&&(key/3|0)!==B.iso?.2:1);x.fill();g.length=0}}
   /* links */
   const Lk=B.links,nl=Lk.length/2,la=B.linkA;
-  if(la>.01){for(let l=0;l<nl;l++){const a=Lk[l*2],b=Lk[l*2+1],v=Math.min(bVis[a],bVis[b]),z=(S[a*4+2]+S[b*4+2])*.5;const g=SEG[v<.5?21:bArea[a]*3+(z<-.35?0:z<.3?1:2)];g.push(S[a*4],S[a*4+1],S[b*4],S[b*4+1])}
+  if(la>.01){for(let l=0;l<nl;l++){const a=Lk[l*2],b=Lk[l*2+1],v=Math.min(bVis[a],bVis[b]),z=(S[a*4+2]+S[b*4+2])*.5;const g=SEG[v<.5?AREAS.length*3:bArea[a]*3+(z<-.35?0:z<.3?1:2)];g.push(S[a*4],S[a*4+1],S[b*4],S[b*4+1])}
     x.globalCompositeOperation=dark?'lighter':'source-over';x.lineWidth=dark?.7:.6;const LA=dark?[.1,.2,.36]:[.1,.2,.34];
-    for(let key=0;key<22;key++){const g=SEG[key];if(!g.length)continue;x.beginPath();for(let k=0;k<g.length;k+=4){x.moveTo(g[k],g[k+1]);x.lineTo(g[k+2],g[k+3])}
-      if(key===21){x.strokeStyle=B.ink;x.globalAlpha=.035*la}else{x.strokeStyle=B.cols[key/3|0];x.globalAlpha=LA[key%3]*la}x.stroke();g.length=0}
+    for(let key=0,KN=AREAS.length*3;key<=KN;key++){const g=SEG[key];if(!g.length)continue;x.beginPath();for(let k=0;k<g.length;k+=4){x.moveTo(g[k],g[k+1]);x.lineTo(g[k+2],g[k+3])}
+      if(key===KN){x.strokeStyle=B.ink;x.globalAlpha=.035*la}else{x.strokeStyle=B.cols[key/3|0];x.globalAlpha=LA[key%3]*la}x.stroke();g.length=0}
     const f=B.peek>=0?B.peek:B.sel>=0?B.sel:B.hover;if(f>=0){x.beginPath();if(bHub[f])B.adj[f].forEach(l=>{const a=Lk[l*2],b=Lk[l*2+1];x.moveTo(S[a*4],S[a*4+1]);x.lineTo(S[b*4],S[b*4+1])});else bReal[f].forEach(o=>{x.moveTo(S[f*4],S[f*4+1]);x.lineTo(S[o*4],S[o*4+1])});x.strokeStyle=B.cols[bArea[f]];x.globalAlpha=.95*la;x.lineWidth=1.5;x.stroke()}}
   /* the core */
   const ck=B.coreK;if(ck>.02){const cr=R*.105,g=x.createRadialGradient(cx,cy0,0,cx,cy0,cr*3.2);g.addColorStop(0,hexA(B.gold,(dark?.6:.4)*ck));g.addColorStop(.32,hexA(B.gold,(dark?.16:.1)*ck));g.addColorStop(1,hexA(B.gold,0));x.globalAlpha=1;x.fillStyle=g;x.beginPath();x.arc(cx,cy0,cr*3.2,0,7);x.fill();

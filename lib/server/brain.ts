@@ -5,14 +5,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { HOME } from "./store.ts";
 
 const MAX_SOURCES = 8;
-const MAX_NODES = 6000;
-const MAX_ENTRIES = 30000;
+/** How much one connected folder may hold. A test makes it small to check that every project still gets its share. */
+export const brainLimits = { nodes: 60000, entries: 400000 };
+const MAX_IN_FOLDER = 4000;
 const MAX_DEPTH = 20;
 const MAX_TEXT = 128 * 1024;
 const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
 const MAX_REFERENCES = 4000;
 const TEXT = new Set(".md .mdx .markdown .txt .rst .json .jsonl .yaml .yml .toml .csv .tsv .log .js .jsx .ts .tsx .mjs .cjs .py .rb .go .rs .java .kt .cs .c .cpp .h .css .scss .html .xml .sql .sh .ps1 .ini".split(" "));
-const EXCLUDED = /^(?:\.|node_modules$|vendor$|dist$|build$|coverage$|__pycache__$|recycle\.bin$|system volume information$|sapassword|id_(?:rsa|dsa|ecdsa|ed25519)|(?:.*[._ -])?(?:secrets?|credentials?|passwords?|tokens?|private[._ -]?keys?|api[._ -]?keys?|service[._ -]?accounts?|oauth)(?:[._ -]|$))|\.(?:key|pem|p12|pfx|jks|kdbx|ppk|keystore)$/i;
+// Folders a tool installs or builds: thousands of files nobody wrote. They are left out and counted.
+const HEAVY = /^(?:node_modules|vendor|dist|build|coverage|__pycache__|venv|site-packages|bower_components|pods|deriveddata|\.git|\.next|\.venv|\.cache|\.gradle|\.turbo)$/i;
+const EXCLUDED = /^(?:\.|node_modules$|vendor$|dist$|build$|coverage$|__pycache__$|venv$|site-packages$|bower_components$|pods$|deriveddata$|recycle\.bin$|system volume information$|sapassword|id_(?:rsa|dsa|ecdsa|ed25519)|(?:.*[._ -])?(?:secrets?|credentials?|passwords?|tokens?|private[._ -]?keys?|api[._ -]?keys?|service[._ -]?accounts?|oauth)(?:[._ -]|$))|\.(?:key|pem|p12|pfx|jks|kdbx|ppk|keystore)$/i;
 
 export class BrainError extends Error {
   readonly status: number;
@@ -24,7 +27,7 @@ export class BrainError extends Error {
 
 // A source is either a whole WorkOS (every folder inside it is a project) or one project folder on its own.
 type Kind = "workos" | "project";
-type Source = { id: string; name: string; path: string; kind?: Kind; excluded?: string[]; indexedAt: number; fileCount: number; skipped: number; warnings: string[] };
+type Source = { id: string; name: string; path: string; kind?: Kind; excluded?: string[]; indexedAt: number; fileCount: number; skipped: number; heavy?: number; warnings: string[] };
 type Node = { id: string; sourceId: string; name: string; path: string; kind: "folder" | "file"; extension: string; size: number; modifiedAt: number; readable: boolean };
 type Link = { source: string; target: string; kind: "contains" | "reference" | "mention" };
 type Indexed = { source: Source; nodes: Node[]; links: Link[] };
@@ -112,22 +115,25 @@ function scan(id: string, name: string, root: string, kind: Kind = "project", ex
   let readsFailed = false;
   let referenceLimited = false;
 
-  function visit(file: string, relative: string, parent?: Node, depth = 0) {
-    if (++entries > MAX_ENTRIES || nodes.length >= MAX_NODES || depth > MAX_DEPTH) {
+  // One entry: a file becomes a point, a folder is handed back to be read when its turn comes.
+  type Job = { file: string; relative: string; node: Node; depth: number };
+  function entry(file: string, relative: string, parent?: Node, depth = 0): Job | null {
+    if (++entries > brainLimits.entries || nodes.length >= brainLimits.nodes || depth > MAX_DEPTH) {
       source.skipped++;
       limited = true;
-      return;
+      return null;
     }
     if (relative && EXCLUDED.test(path.basename(file))) {
       source.skipped++;
-      return;
+      if (HEAVY.test(path.basename(file))) source.heavy = (source.heavy || 0) + 1;
+      return null;
     }
-    if (relative && leftOut.has(normalize(relative))) return; // left out on the Edit page: not a skip, a choice
+    if (relative && leftOut.has(normalize(relative))) return null; // left out on the Edit page: not a skip, a choice
     try {
       const info = localStat(file);
       if (!info || (!info.isDirectory() && !info.isFile())) {
         source.skipped++;
-        return;
+        return null;
       }
       const folder = info.isDirectory();
       const extension = folder ? "" : path.extname(file).toLowerCase();
@@ -135,43 +141,64 @@ function scan(id: string, name: string, root: string, kind: Kind = "project", ex
         extension, size: folder ? 0 : info.size, modifiedAt: info.mtimeMs, readable: !folder && TEXT.has(extension) && info.size <= MAX_TEXT };
       nodes.push(node);
       if (parent) links.push({ source: parent.id, target: node.id, kind: "contains" });
-      if (!folder) {
-        source.fileCount++;
-        if (node.readable && [".md", ".mdx", ".markdown", ".txt"].includes(extension)) {
-          if (referenceBytes + info.size > MAX_REFERENCE_BYTES) referenceLimited = true;
-          else {
-            referenceBytes += info.size;
-            const content = readText(file, info);
-            if (content === null) node.readable = false;
-            else { if (extension !== ".txt") markdown.push({ node, content }); notes.push({ node, content }); }
-          }
+      if (folder) return { file, relative, node, depth };
+      source.fileCount++;
+      if (node.readable && [".md", ".mdx", ".markdown", ".txt"].includes(extension)) {
+        if (referenceBytes + info.size > MAX_REFERENCE_BYTES) referenceLimited = true;
+        else {
+          referenceBytes += info.size;
+          const content = readText(file, info);
+          if (content === null) node.readable = false;
+          else { if (extension !== ".txt") markdown.push({ node, content }); notes.push({ node, content }); }
         }
-        return;
-      }
-      const dir = fs.opendirSync(file);
-      try {
-        let child: fs.Dirent | null;
-        while ((child = dir.readSync()) !== null) {
-          if (entries >= MAX_ENTRIES || nodes.length >= MAX_NODES) {
-            source.skipped++;
-            limited = true;
-            break;
-          }
-          visit(path.join(file, child.name), relative ? relative + "/" + child.name : child.name, node, depth + 1);
-        }
-      } finally {
-        dir.closeSync();
       }
     } catch {
       if (!parent) throw new BrainError("The selected folder could not be read.", 422);
       source.skipped++;
       readsFailed = true;
     }
+    return null;
+  }
+  /** Reads one folder: its files become points now, its folders wait for their turn. */
+  function open(job: Job): Job[] {
+    const later: Job[] = [];
+    let dir: fs.Dir;
+    try { dir = fs.opendirSync(job.file); } catch {
+      if (!job.relative) throw new BrainError("The selected folder could not be read.", 422);
+      source.skipped++; readsFailed = true; return later;
+    }
+    try {
+      let child: fs.Dirent | null, seen = 0;
+      while ((child = dir.readSync()) !== null) {
+        if (entries >= brainLimits.entries || nodes.length >= brainLimits.nodes || ++seen > MAX_IN_FOLDER) {
+          source.skipped++;
+          limited = true;
+          break;
+        }
+        const next = entry(path.join(job.file, child.name), job.relative ? job.relative + "/" + child.name : child.name, job.node, job.depth + 1);
+        if (next) later.push(next);
+      }
+    } catch { source.skipped++; readsFailed = true; } finally {
+      dir.closeSync();
+    }
+    return later;
   }
 
-  visit(root, "");
+  // Every folder at the top gets its turn, one folder at a time, so a large first project can never use up the room and leave the others out.
+  const top = entry(root, "");
+  const lines: Job[][] = top ? (kind === "workos" ? open(top).sort((x, y) => x.relative.localeCompare(y.relative)).map(job => [job]) : [[top]]) : [];
+  for (let busy = true; busy;) {
+    busy = false;
+    for (const line of lines) {
+      const job = line.shift();
+      if (!job) continue;
+      if (entries >= brainLimits.entries || nodes.length >= brainLimits.nodes) { limited = true; source.skipped += 1 + line.length; line.length = 0; continue; }
+      line.push(...open(job));
+      busy = true;
+    }
+  }
   if (!nodes.length) throw new BrainError("The selected folder could not be read.", 422);
-  if (limited) source.warnings.push("The scan stopped at its entry, folder depth, or index limit.");
+  if (limited) source.warnings.push("This folder is very large, so every project was read part of the way and its deepest folders were left out.");
   if (readsFailed) source.warnings.push("Some entries could not be read.");
   const byPath = new Map(nodes.map(node => [normalize(node.path), node]));
   const wiki = new Map<string, Node | null>();

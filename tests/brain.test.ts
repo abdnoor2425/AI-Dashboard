@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { brainSummary, browseFolders, findFolders, changeBrain, dropBrain, getBrain, getBrainNode } from "../lib/server/brain.ts";
+import { brainLimits, brainSummary, browseFolders, findFolders, changeBrain, dropBrain, getBrain, getBrainNode } from "../lib/server/brain.ts";
 
 test("indexes approved folders per workspace and follows explicit references", t => {
   const temp = fs.mkdtempSync(path.join(fs.realpathSync(process.cwd()), "keystone-brain-test-"));
@@ -138,4 +138,36 @@ test("a folder is found by name, and a dropped folder by its name and what is in
 
   const listing = browseFolders(path.join(temp, "Documents"));
   assert.deepEqual(listing.folders.map(f => [f.name, f.folders, f.files]), [["WorkOS", 2, 1], ["Workshop notes", 0, 0]]);
+});
+
+test("a WorkOS with many projects shows every one of them, even when the first is far larger than the room there is", t => {
+  const temp = fs.mkdtempSync(path.join(fs.realpathSync(process.cwd()), "keystone-brain-test-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const home = path.join(temp, "local-data"), root = path.join(temp, "Studio Projects");
+  const names = Array.from({ length: 15 }, (_, i) => `${String(i + 1).padStart(2, "0")} Project ${"ABCDEFGHIJKLMNO"[i]}`);
+  for (const [i, name] of names.entries()) {
+    // The first project is deep and wide: read first and in full, it would fill the whole index on its own.
+    const count = i === 0 ? 400 : 6;
+    for (let f = 0; f < count; f++) {
+      const dir = path.join(root, name, i === 0 ? `part ${f % 20}` : "notes");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `note ${f}.md`), "A note.");
+    }
+  }
+  fs.mkdirSync(path.join(root, names[3], "node_modules", "pkg"), { recursive: true });
+  fs.writeFileSync(path.join(root, names[3], "node_modules", "pkg", "index.js"), "x");
+  const before = { ...brainLimits };
+  t.after(() => Object.assign(brainLimits, before));
+  brainLimits.nodes = 200;
+  const small = changeBrain("w", { action: "connect", path: root, kind: "workos" }, home);
+  assert.equal(small.projects.length, 15);
+  assert.ok(small.projects.every(p => p.files > 0), "every project has files on the map");
+  assert.deepEqual(small.projects.filter(p => p.name !== names[0]).map(p => p.files), Array(14).fill(6));
+  assert.match(small.sources[0].warnings.join(" "), /very large/);
+  assert.equal(small.sources[0].heavy, 1);
+  Object.assign(brainLimits, before);
+  const whole = changeBrain("w", { action: "rescan", sourceId: small.sources[0].id }, home);
+  assert.equal(whole.projects.find(p => p.name === names[0])!.files, 400);
+  assert.equal(whole.sources[0].fileCount, 400 + 14 * 6);
+  assert.deepEqual(whole.sources[0].warnings, []);
 });

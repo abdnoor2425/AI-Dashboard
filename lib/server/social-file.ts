@@ -1,10 +1,10 @@
-// The Metricool folder. The owner, or their AI, saves a Metricool export here and the dashboard shows the newest one.
+// The Metricool folder. The owner, or their AI, saves a Metricool export here and the dashboard reads every file in it.
 // Nothing is sent anywhere: the file is read on this computer, and only followers and reach are kept from it.
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { HOME } from "./store.ts";
-import { FILE_HELP, socialFromJson, socialFromTables, tableFromText, tableOf, type SocialFile } from "../social-file.ts";
+import { FILE_HELP, isReport, mergeSocial, socialFromJson, socialFromReport, socialFromTables, tableFromText, tableOf, type SocialFile } from "../social-file.ts";
 
 const MAX = 15 * 1024 * 1024;
 const KINDS = /\.(csv|tsv|txt|xlsx|json|pdf)$/i;
@@ -13,7 +13,7 @@ export const socialFolder = (wsId: string, home = HOME) => path.join(home, "metr
 const README = `Metricool numbers for AI-Dashboard
 
 Save a Metricool export in this folder and the dashboard shows it on the Social page.
-The newest file wins. CSV, Excel (.xlsx), JSON and PDF all work.
+Every file is read, and a newer one replaces an older one for the same network. CSV, Excel (.xlsx), JSON and PDF all work.
 
 The simplest file is a CSV with these columns:
 date, network, followers, reach
@@ -85,9 +85,11 @@ export async function readSocial(name: string, data: Buffer, at: number): Promis
   if (ext === ".xlsx") return socialFromTables(sheetsOf(data), file, at);
   if (ext === ".json") { let j: any; try { j = JSON.parse(data.toString("utf8").replace(/^﻿/, "")); } catch { throw new Error("This JSON file could not be read. Check that it is complete."); } return socialFromJson(j, file, at); }
   if (ext === ".pdf") {
-    let text = "";
-    try { const { extractText, getDocumentProxy } = await import("unpdf"); const r = await extractText(await getDocumentProxy(new Uint8Array(data)), { mergePages: false }); text = (Array.isArray(r.text) ? r.text : [r.text]).join("\n"); }
+    let text = "", pages: string[] = [];
+    try { const { extractText, getDocumentProxy } = await import("unpdf"); const r = await extractText(await getDocumentProxy(new Uint8Array(data)), { mergePages: false }); pages = (Array.isArray(r.text) ? r.text : [r.text]).map(String); text = pages.join("\n"); }
     catch { throw new Error("This PDF could not be opened. Export the same report as CSV or Excel."); }
+    // Metricool's own report ("Social Media Insights") has a page for every number of every network.
+    if (isReport(pages)) { try { return socialFromReport(pages, file, at); } catch { /* not that report after all: read it as plain words */ } }
     try { return socialFromTables([tableFromText(text)], file, at); }
     catch { throw new Error("No followers or reach numbers could be read from this PDF. A CSV or Excel export always works."); }
   }
@@ -120,27 +122,46 @@ export function saveUpload(wsId: string, name: string, data: Buffer, home = HOME
   return file;
 }
 
+/** Every readable file in the folder, oldest first. Metricool can save one file per network, so all of them count. */
+export function allFiles(wsId: string, home = HOME): { path: string; name: string; at: number }[] {
+  const dir = socialFolder(wsId, home), out: { path: string; name: string; at: number }[] = [];
+  let names: string[] = [];
+  try { names = fs.readdirSync(dir); } catch { return out; }
+  for (const name of names) {
+    if (!KINDS.test(name) || name.startsWith(".") || name.startsWith("~$") || /^read ?me/i.test(name)) continue;
+    const p = path.join(dir, name);
+    try { const st = fs.statSync(p); if (st.isFile() && st.size > 0) out.push({ path: p, name, at: Math.round(st.mtimeMs) }); } catch { /* a file that went away */ }
+  }
+  return out.sort((a, b) => a.at - b.at).slice(-24);
+}
+
 const busy = new Set<string>();
-/** Brings the workspace up to date with its folder. Returns true when what is shown changed. A file that cannot be read is
- *  remembered with its reason, so the page can say why, and is not tried again until it changes. */
+/** Brings the workspace up to date with its folder. Returns true when what is shown changed. Every file in the folder is read and joined:
+ *  a newer file wins for the networks it holds. A file that cannot be read is remembered with its reason, so the page can say why,
+ *  and it never hides the files that could be read. */
 export async function refreshSocial(ws: any, home = HOME): Promise<boolean> {
   if (!ws || ws.sample || busy.has(ws.id)) return false;
-  const f = newestFile(ws.id, home);
+  const files = allFiles(ws.id, home), f = files[files.length - 1];
   if (!f) return false;
-  if ((ws.socialFile && ws.socialFile.at >= f.at) || (ws.socialFileProblem && ws.socialFileProblem.at >= f.at) || (ws.socialFileOff || 0) >= f.at) return false;
+  const live = files.filter((x) => x.at > (ws.socialFileOff || 0));
+  const seen = Math.max(ws.socialFile?.at || 0, ws.socialFileProblem?.at || 0, ws.socialFileOff || 0);
+  if (seen >= f.at && (!ws.socialFile || (ws.socialFile.seen ?? 1) === live.length)) return false;
   busy.add(ws.id);
   try {
-    const read = await readSocial(f.name, fs.readFileSync(f.path), f.at);
+    const reads: SocialFile[] = []; let problem: any = null;
+    for (const x of live) {
+      try { reads.push(await readSocial(x.name, fs.readFileSync(x.path), x.at)); }
+      catch (e: any) { problem = { file: x.name, at: x.at, error: String(e?.message || e).slice(0, 240) }; }
+    }
     // The file was removed on the page while it was being read: leave it removed.
     if ((ws.socialFileOff || 0) >= f.at) return false;
-    ws.socialFile = read;
-    delete ws.socialFileProblem;
+    const merged = mergeSocial(reads);
+    if (merged) { ws.socialFile = { ...merged, at: Math.max(merged.at, f.at), seen: live.length }; }
+    if (problem && (!merged || problem.at >= f.at)) ws.socialFileProblem = problem; else delete ws.socialFileProblem;
+    if (!merged) return true;
     const cn = ws.connections?.find((x: any) => x.id === "metricool");
     if (cn && !(cn.status === "connected" && cn.account !== "From a file" && cn.account)) { cn.status = "connected"; cn.account = "From a file"; }
-    if (cn && cn.account === "From a file") { cn.detail = `${f.name}, read ${new Date(f.at).toISOString().slice(0, 10)}`; cn.lastSync = f.at; }
-    return true;
-  } catch (e: any) {
-    ws.socialFileProblem = { file: f.name, at: f.at, error: String(e?.message || e).slice(0, 240) };
+    if (cn && cn.account === "From a file") { cn.detail = `${live.length > 1 ? live.length + " files" : f.name}, read ${new Date(f.at).toISOString().slice(0, 10)}`; cn.lastSync = f.at; }
     return true;
   } finally { busy.delete(ws.id); }
 }

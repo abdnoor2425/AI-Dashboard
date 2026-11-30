@@ -190,7 +190,13 @@ function scopeName(ws: any, scope: string): string | null {
 }
 
 export function queueFor(ws: any, scope: string, now: number) {
-  return buildQueue(ws.items.filter((i: any) => inScope(i.scope, scope)), ws.rubric, now);
+  const q = buildQueue(ws.items.filter((i: any) => inScope(i.scope, scope)), ws.rubric, now);
+  // A task from Linear or an email from Gmail is real work whether or not anyone has scored it yet. It is always on the list,
+  // after what is fully scored: soonest deadline first, then the newest.
+  const have = new Set(q.needsYou.map((i) => i.id));
+  const synced = q.verify.filter((s) => s.waitingOn === "me" && !have.has(s.id) && /^(lin|gm)-/.test(String(s.id)) && !(s.snoozedUntil && s.snoozedUntil > now))
+    .sort((a: any, b: any) => (a.due ?? Infinity) - (b.due ?? Infinity) || b.score - a.score || (b.receivedAt || 0) - (a.receivedAt || 0));
+  return synced.length ? { ...q, needsYou: [...q.needsYou, ...synced] } : q;
 }
 
 /** The team, created on first use: The Leader alone, or the sample team in a sample workspace. */
@@ -457,9 +463,12 @@ export function handle(state: State, req: Req): Res {
   if (a === "websites") {
     const rows = ws.sites.map((s: any) => {
       const t = siteTraffic(s, 28, now);
-      return { id: s.id, name: s.name, domain: s.domain, kind: s.kind, color: s.color, visitors: t.totals.visitors, visitorsDelta: pct(t.totals.visitors, t.totals.visitorsPrev), leads: t.totals.leads, leadsDelta: pct(t.totals.leads, t.totals.leadsPrev), spark: t.visitors, needsYou: queueFor(ws, "site:" + s.id, now).needsYou.length };
+      return { id: s.id, name: s.name, domain: s.domain, kind: s.kind, color: s.color, visitors: t.totals.visitors, visitorsDelta: pct(t.totals.visitors, t.totals.visitorsPrev), leads: t.totals.leads, leadsDelta: pct(t.totals.leads, t.totals.leadsPrev), spark: t.visitors, needsYou: queueFor(ws, "site:" + s.id, now).needsYou.length,
+        // What the last read of this website said: fresh numbers, no visits, or the reason Google would not answer.
+        state: s.status?.state || "fresh", note: s.status?.note || "", account: s.googleAccount || "", property: s.gaAccount || "" };
     });
-    return ok({ sites: rows, period: "Last 28 days", source: "Google Analytics", sample: ws.sample });
+    const ga = ws.connections.find((c: any) => c.id === "google-analytics");
+    return ok({ sites: rows, period: "Last 28 days", source: "Google Analytics", sample: ws.sample, lastSync: ga?.lastSync || null, accounts: [ga?.account, ...(ws.gaAccounts || []).slice(1)].filter(Boolean), problem: ga?.status === "error" ? ga.detail : "" });
   }
 
   if (a === "website") {
@@ -511,7 +520,9 @@ export function handle(state: State, req: Req): Res {
     return ok({
       state: okOnes.length ? "ok" : per[0]?.state || "unmatched",
       pending: file ? [] : per.filter((p: any) => p.state !== "ok").map((p: any) => ({ ...p.site, state: p.state })),
-      file: ws.socialFile ? { name: ws.socialFile.file, at: ws.socialFile.at, rows: ws.socialFile.rows, from: ws.socialFile.from, to: ws.socialFile.to, used: !!file } : null,
+      file: ws.socialFile ? { name: ws.socialFile.file, at: ws.socialFile.at, rows: ws.socialFile.rows, from: ws.socialFile.from, to: ws.socialFile.to, used: !!file, kind: ws.socialFile.kind || null, files: ws.socialFile.files || [{ name: ws.socialFile.file, at: ws.socialFile.at, networks: [] }], totals: file ? ws.socialFile.totals || null : null, top: file ? ws.socialFile.top || [] : [] } : null,
+      // Everything a file holds for each network beyond reach and followers: its other numbers, its posts and its audience.
+      rich: file ? Object.fromEntries(file.networks.map((n: any) => [n.id, { reachLabel: n.reachLabel || "Reach", interactions: n.interactions ?? null, posts: n.posts ?? null, sum: n.sum || null, groups: n.groups || [], lists: n.lists || [], top: n.top || [], from: n.from || ws.socialFile.file }])) : null,
       fileProblem: ws.socialFileProblem || null,
       totals: tot, delta: pct(tot.reach, tot.reachPrev), sentence: sentence(pct(tot.reach, tot.reachPrev), "Reach", "week"),
       reach, networks, perSite: per.length > 1 && !file ? okOnes.map((p: any) => ({ ...p.site, reach: p.totals.reach, delta: pct(p.totals.reach, p.totals.reachPrev) })).sort((x: any, y: any) => y.reach - x.reach) : null,
