@@ -13,8 +13,18 @@ async function gql(wsId: string, query: string, variables: any = {}) {
   return j.data;
 }
 
-const FIELDS = `id identifier title url priority dueDate createdAt updatedAt state { name } project { name } assignee { name displayName email }`;
+const FIELDS = `id identifier title url priority dueDate createdAt updatedAt state { name type } project { name } assignee { name displayName email }`;
 const OPEN = `state: { type: { in: ["unstarted", "started", "backlog"] } }`;
+
+/** What to do next with a Linear task, in one plain line. */
+export function linearNext(n: any, mine: boolean, who = "") {
+  const key = n.identifier || "the task", state = n.state?.name || "open";
+  if (!mine) return `${who.split(" ")[0] || "Someone"} has ${key} (${state}). Ask for an update if it is late.`;
+  if (/approv|review|sign.?off/i.test(n.title || "")) return `Review it, then approve it or send it back on ${key} in Linear.`;
+  if (/reply|answer|respond/i.test(n.title || "")) return `Write your answer on ${key} in Linear.`;
+  if (n.state?.type === "started") return `Finish it and move ${key} to Done in Linear. It is in ${state} now.`;
+  return `Start it: ${key} is still in ${state} in Linear.`;
+}
 
 export async function syncLinear(wsId: string, owner: string, now: number) {
   const d = await gql(wsId, `{ viewer { name
@@ -26,7 +36,7 @@ export async function syncLinear(wsId: string, owner: string, now: number) {
     const who = n.assignee?.name || n.assignee?.displayName || "";
     return {
       id: "lin-" + n.id, actionKey: "linear:" + n.identifier, kind: /approv|review|sign.?off/i.test(n.title) ? "approval" : /reply|answer|respond/i.test(n.title) ? "reply" : "decision",
-      title: n.title, nextStep: mine ? `Open ${n.identifier} in Linear (${n.state?.name || "open"})` : `${who.split(" ")[0]} has ${n.identifier} (${n.state?.name || "open"})`,
+      title: n.title, nextStep: linearNext(n, mine, who),
       scope: null, scopeLabel: n.project?.name || undefined, owner: mine ? owner : who, waitingOn: mine ? "me" : "other", assignee: mine ? owner : who, assigneeEmail: mine ? undefined : n.assignee?.email || undefined, assignedByMe: !mine, assignedAt: n.createdAt ? Date.parse(n.createdAt) : undefined,
       due: n.dueDate ? Date.parse(n.dueDate + "T17:00:00") : null, followUpDue: mine ? undefined : n.dueDate ? Date.parse(n.dueDate + "T17:00:00") : undefined,
       sources: [{ tool: "linear", label: n.title, ref: n.identifier, url: n.url }],

@@ -49,7 +49,7 @@ export function MetricoolFile({ compact = false, onDone }: { compact?: boolean; 
       {d && (
         <div className="mcf-ai">
           <span className="t-cap">Or let your AI keep it fresh</span>
-          <p>Your AI saves a new export in this folder, and the dashboard shows the newest one.</p>
+          <p>Your AI saves the exports in this folder, and the dashboard reads every file in it.</p>
           <code className="mcf-path">{d.folder}</code>
           <div className="flex gap-2 flex-wrap"><button type="button" className="btn sm" onClick={copy}><Icon name={copied ? "check" : "files"} size={14} />{copied ? "Copied" : "Copy the request for your AI"}</button><button type="button" className="btn sm" onClick={() => act("open")}>Open the folder</button></div>
         </div>

@@ -1,8 +1,8 @@
 "use client";
 import React, { useState } from "react";
 import Link from "@/lib/nav";
-import { useApi, useApp } from "@/lib/client";
-import { compact, full } from "@/lib/format";
+import { api, useApi, useApp } from "@/lib/client";
+import { ago, compact, full } from "@/lib/format";
 import { AreaChart, HBars, Spark } from "@/components/charts";
 import { AttentionRow } from "@/components/attention";
 import { Delta, Icon, Load, Mark, Num, Page, SampleTag, Section, Segmented, SkelCards, SourceLine, Empty } from "@/components/ui";
@@ -51,6 +51,38 @@ function Detail({ site }: { site: string }) {
   );
 }
 
+const STATE: Record<string, [string, string]> = { fresh: ["good", "Fresh numbers"], empty: ["warn", "No visits yet"], error: ["bad", "Could not be read"] };
+
+/** Every website the Google accounts hold, with what the last read said about each. Nothing is left off the list without a reason. */
+function Found({ d, reload }: { d: any; reload: () => void }) {
+  const app = useApp();
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState("");
+  const again = async () => { setBusy("check"); setErr(""); try { await api("sync", { method: "POST", body: { only: "google-analytics" } }); reload(); app.reloadBoot?.(); app.toast("Websites checked again"); } catch (e: any) { setErr(e.message); } setBusy(""); };
+  const another = async () => { setBusy("add"); setErr(""); try { const r = await api("connections/google-analytics", { method: "POST", body: { action: "connect", another: true } }); if (r?.redirect) { window.location.href = r.redirect; return; } setErr(r?.needs || "Google sign-in is not available."); } catch (e: any) { setErr(e.message); } setBusy(""); };
+  const forget = async (email: string) => { setBusy(email); try { await api("connections/google-analytics", { method: "POST", body: { action: "forget-account", email } }); reload(); app.reloadBoot?.(); } catch (e: any) { setErr(e.message); } setBusy(""); };
+  const n = (k: string) => d.sites.filter((s: any) => s.state === k).length;
+  return (
+    <div className="card group site-found">
+      <div className="row flush" style={{ flexWrap: "wrap", gap: 12 }}>
+        <span className="row-main"><span className="row-title">{d.sites.length} {d.sites.length === 1 ? "website" : "websites"} in your Google Analytics</span><span className="row-sub">{n("fresh")} with fresh numbers{n("empty") ? ` · ${n("empty")} with no visits yet` : ""}{n("error") ? ` · ${n("error")} could not be read` : ""}{d.lastSync ? ` · checked ${ago(d.lastSync)}` : ""}</span></span>
+        {!d.sample && <span className="flex gap-2 flex-wrap"><button className="btn sm" disabled={!!busy} onClick={again}><Icon name="refresh" size={14} />{busy === "check" ? "Checking…" : "Check again"}</button><button className="btn sm" disabled={!!busy} onClick={another}><Icon name="plus" size={14} />Add another Google account</button></span>}
+      </div>
+      {(err || d.problem) && <p className="site-note bad" role="alert">{err || d.problem}</p>}
+      {d.sites.map((s: any) => { const st = STATE[s.state] || STATE.fresh; return (
+        <button key={s.id} className="row tap" onClick={() => app.setScope({ mode: "sites", id: s.id })}>
+          <Mark name={s.name} color={s.color} />
+          <span className="row-main"><span className="row-title">{s.name}</span><span className="row-sub">{s.domain}{s.account ? ` · ${s.account}` : ""}</span>{s.note && <span className="row-sub" style={{ color: s.state === "error" ? "var(--bad)" : undefined }}>{s.note}</span>}</span>
+          <span className="num" style={{ textAlign: "right", flex: "none" }}><b style={{ display: "block", fontWeight: 650 }}>{s.state === "error" && !s.visitors ? "·" : full(s.visitors)}</b><span className="t-foot faint">visitors, 28 days</span></span>
+          <span className="chip line" style={{ flex: "none" }}><span className={"dot " + st[0]} />{st[1]}</span>
+        </button>
+      ); })}
+      {d.accounts?.length > 1 && <div className="row flush" style={{ flexWrap: "wrap", gap: 8 }}><span className="row-sub" style={{ flex: 1 }}>Read from {d.accounts.join(" and ")}</span>{d.accounts.slice(1).map((e: string) => <button key={e} className="btn sm" disabled={!!busy} onClick={() => forget(e)}>Remove {e}</button>)}</div>}
+      {!d.sample && <p className="site-note">A website that is missing here is in a Google account that is not signed in yet. Add that account and its websites join this list.</p>}
+    </div>
+  );
+}
+
 function WebsiteInner() {
   const app = useApp();
   const one = app.scope.mode === "sites" && app.scope.id !== "all" ? app.scope.id : null;
@@ -62,6 +94,7 @@ function WebsiteInner() {
         <div className="stack">
           <Load q={list} skeleton={<SkelCards n={6} h={190} cols="grid-auto" />}>
             {(d) => (
+              <>
               <div className="grid-auto">
                 {d.sites.map((s: any, i: number) => (
                   <button key={s.id} className="card tap rise" style={{ ["--i" as any]: i, overflow: "hidden" }} onClick={() => app.setScope({ mode: "sites", id: s.id })} aria-label={`${s.name}: ${full(s.visitors)} visitors in the last 28 days. Open`}>
@@ -73,10 +106,12 @@ function WebsiteInner() {
                         <div style={{ textAlign: "right" }}><div className="t-cap">Leads</div><div className="num" style={{ fontSize: 18, fontWeight: 650, marginTop: 2 }}>{compact(s.leads)}</div></div>
                       </div>
                     </div>
-                    <div style={{ marginTop: 8 }}><Spark data={s.spark} color={s.visitorsDelta < -0.02 ? "var(--text-3)" : "var(--accent)"} height={52} /></div>
+                    {s.state === "error" || s.state === "empty" ? <p className="site-note" style={{ margin: "10px 16px 14px" }}>{s.note}</p> : <div style={{ marginTop: 8 }}><Spark data={s.spark} color={s.visitorsDelta < -0.02 ? "var(--text-3)" : "var(--accent)"} height={52} /></div>}
                   </button>
                 ))}
               </div>
+              <div style={{ marginTop: 28 }}><Section title="Every website, and how it was read" i={3}><Found d={d} reload={list.reload} /></Section></div>
+              </>
             )}
           </Load>
           <Section title="All websites together" i={4}><Detail site="all" /></Section>

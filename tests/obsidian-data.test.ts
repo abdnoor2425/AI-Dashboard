@@ -7,7 +7,7 @@ import { handle } from "../lib/api.ts";
 import { makeState } from "../lib/sample.ts";
 import { keyProblem, major, monthly, shapeMoney } from "../lib/server/stripe.ts";
 import { applyNotes, fallbackSum, keepNotes, notesPrompt, parseHn, parseRss, pick } from "../lib/server/news.ts";
-import { cwdIn, listFiles, openMade, otherRoots, readPicture, scanMade, typeOf } from "../lib/server/made.ts";
+import { askOf, cwdIn, findSessions, listFiles, nameOf, openMade, otherRoots, peekText, readPicture, scanMade, sessionFor, typeOf, videoFile } from "../lib/server/made.ts";
 import { engagement } from "../lib/server/google.ts";
 
 const now = Date.parse("2026-11-17T10:00:00Z"), DAY = 864e5, HOUR = 36e5;
@@ -193,14 +193,14 @@ test("AI made: finds what was saved in a project folder, skips installs, and onl
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aid-made-"));
   const proj = path.join(dir, "northline-movers");
   fs.mkdirSync(path.join(proj, "node_modules", "x"), { recursive: true }); fs.mkdirSync(path.join(proj, "images")); fs.mkdirSync(path.join(proj, ".git"));
-  fs.writeFileSync(path.join(proj, "images", "hero.png"), Buffer.from([137, 80, 78, 71]));
+  fs.writeFileSync(path.join(proj, "images", "hero.png"), Buffer.concat([Buffer.from([137, 80, 78, 71]), Buffer.alloc(4000)]));
   fs.writeFileSync(path.join(proj, "plan.md"), "# Plan"); fs.writeFileSync(path.join(proj, "run.bat"), "echo"); fs.writeFileSync(path.join(proj, "package-lock.json"), "{}");
   fs.writeFileSync(path.join(proj, "node_modules", "x", "index.js"), "x"); fs.writeFileSync(path.join(proj, "old.md"), "old");
   const t = Date.now(); fs.utimesSync(path.join(proj, "old.md"), new Date(t - 30 * DAY), new Date(t - 30 * DAY));
   assert.equal(typeOf("a.PNG"), "image"); assert.equal(typeOf("a.exe"), "");
   assert.deepEqual(listFiles(proj, t - 14 * DAY).map((f) => path.basename(f.path)).sort(), ["hero.png", "plan.md"]);
   const made = scanMade(t, [{ dir: proj, ai: "Claude Code", at: t }]);
-  assert.equal(made.items.length, 2); assert.equal(made.roots[0].name, "northline movers"); assert.equal(made.items[0].ai, "Claude Code");
+  assert.equal(made.items.length, 2); assert.equal(made.roots[0].name, "Northline movers"); assert.equal(made.items[0].ai, "Claude Code");
   const pic = made.items.find((x: any) => x.type === "image");
   assert.equal(readPicture(made, pic.id)!.type, "image/png");
   assert.equal(readPicture(made, made.items.find((x: any) => x.type === "doc").id), null);
@@ -229,13 +229,81 @@ test("Hermes, Grok and Muse Code: the project folder comes from their own record
   fs.mkdirSync(path.join(h, ".grok", "outputs"), { recursive: true });
   fs.writeFileSync(path.join(h, ".hermes", "sessions", "s1.jsonl"), JSON.stringify({ role: "system", working_directory: proj, text: "private words" }) + "\n");
   fs.writeFileSync(path.join(h, ".muse", "sessions", "a", "state.json"), JSON.stringify({ workspaceRoot: proj }));
-  fs.writeFileSync(path.join(h, ".hermes", "cache", "scratch", "chart.png"), "png");
+  fs.writeFileSync(path.join(h, ".hermes", "cache", "scratch", "chart.png"), Buffer.alloc(4000, 1));
   const roots = otherRoots(since, h);
   const has = (ai: string, dir: string) => roots.some((r) => r.ai === ai && r.dir === dir);
   assert.ok(has("Hermes", proj) && has("Muse Code", proj));
   assert.ok(has("Hermes", path.join(h, ".hermes", "cache", "scratch")) && has("Grok", path.join(h, ".grok", "outputs")));
   const made = scanMade(now, roots.filter((r) => r.ai === "Hermes"));
-  assert.deepEqual(made.items.map((x: any) => [x.title, x.type, x.ai]), [["chart.png", "image", "Hermes"]]);
+  assert.deepEqual(made.items.map((x: any) => [x.title, x.type, x.ai]), [["Chart", "image", "Hermes"]]);
   assert.ok(!JSON.stringify(roots).includes("private words"));
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test("AI made: every item has a readable name, what it was made for, and its time; code is one line per project", () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), "aid-made-why-"));
+  const now = Date.now(), min = 60000, proj = path.join(h, "work", "platewise-launch");
+  fs.mkdirSync(path.join(proj, "src"), { recursive: true }); fs.mkdirSync(path.join(proj, "public"), { recursive: true });
+  const put = (rel: string, body: string | Buffer, ago: number) => { const f = path.join(proj, rel); fs.writeFileSync(f, body); fs.utimesSync(f, new Date(now - ago), new Date(now - ago)); return f; };
+  fs.writeFileSync(path.join(proj, "package.json"), "{}");
+  const hero = put("public/q4_launch-hero_v2.png", Buffer.alloc(9000, 7), 50 * min);
+  const shot = put("public/IMG_20261118_150301.png", Buffer.alloc(9000, 7), 49 * min);
+  put("public/favicon.png", Buffer.alloc(9000, 7), 49 * min);
+  put("public/dot.png", Buffer.alloc(200, 7), 49 * min);
+  const page = put("landing.html", "<html><head><style>p{color:red}</style></head><body><h1>Dinner, planned</h1><p>Five trays a week.</p></body></html>", 48 * min);
+  const brief = put("launch-brief.md", "# Launch brief\nShip on Friday.", 5 * min);
+  const clip = put("teaser.mp4", Buffer.alloc(5000, 3), 47 * min);
+  put("README.md", "# Dev notes", 47 * min);
+  for (const n of ["a.ts", "b.ts", "c.css"]) put("src/" + n, "x", 46 * min);
+  // Two Claude Code sessions in this project, and one from another project that must not be used.
+  const cc = path.join(h, ".claude", "projects", "-work-platewise-launch"); fs.mkdirSync(cc, { recursive: true });
+  const line = (o: any) => JSON.stringify(o) + "\n";
+  const session = (file: string, startAgo: number, endAgo: number, ask: string, cwd = proj) => {
+    fs.writeFileSync(file, line({ type: "summary", summary: "x" }) + line({ type: "user", isMeta: true, cwd, timestamp: new Date(now - startAgo).toISOString(), message: { role: "user", content: "<command-name>/init</command-name>" } })
+      + line({ type: "user", cwd, timestamp: new Date(now - startAgo).toISOString(), message: { role: "user", content: [{ type: "text", text: "<system-reminder>ignore</system-reminder>" }, { type: "text", text: ask }] } })
+      + line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "A private answer." }] } }) + line({ type: "user", message: { role: "user", content: "A later private request." } }));
+    fs.utimesSync(file, new Date(now - endAgo), new Date(now - endAgo));
+  };
+  session(path.join(cc, "one.jsonl"), 60 * min, 40 * min, "Make the hero picture and a landing page for the Platewise launch. Keep it calm.");
+  session(path.join(cc, "two.jsonl"), 10 * min, 2 * min, "Write the launch brief for Friday");
+  const other = path.join(h, ".claude", "projects", "-work-other"); fs.mkdirSync(other, { recursive: true });
+  session(path.join(other, "x.jsonl"), 55 * min, 45 * min, "Something for another project", path.join(h, "work", "other"));
+  // Codex writes its sessions another way.
+  const cx = path.join(h, ".codex", "sessions", "2026", "11"); fs.mkdirSync(cx, { recursive: true });
+  fs.writeFileSync(path.join(cx, "r.jsonl"), line({ timestamp: new Date(now - 30 * min).toISOString(), type: "session_meta", payload: { cwd: path.join(h, "work", "fernway") } }) + line({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>x</environment_context>" }] } }) + line({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Draw the autumn menu poster" }] } }));
+  const before = process.env.CODEX_HOME; delete process.env.CODEX_HOME;
+  const sessions = findSessions(now - 15 * 86400000, h);
+  if (before) process.env.CODEX_HOME = before;
+  assert.deepEqual(sessions.map((x) => [x.ai, path.basename(x.dir), x.ask]).sort(), [
+    ["Claude Code", "other", "Something for another project"],
+    ["Claude Code", "platewise-launch", "Make the hero picture and a landing page for the Platewise launch"],
+    ["Claude Code", "platewise-launch", "Write the launch brief for Friday"],
+    ["Codex", "fernway", "Draw the autumn menu poster"]]);
+  assert.ok(!JSON.stringify(sessions).includes("private"), "only the first request is kept");
+  assert.equal(askOf({ type: "assistant", message: { role: "assistant", content: "hi" } }), "");
+  assert.equal(sessionFor(brief, now - 5 * min, sessions)!.ask, "Write the launch brief for Friday");
+
+  const made = scanMade(now, [{ dir: proj, ai: "Claude Code", at: now }], sessions);
+  const by = (f: string) => made.items.find((x: any) => x.path === f);
+  assert.deepEqual(made.items.map((x: any) => x.file).sort(), ["IMG_20261118_150301.png", "landing.html", "launch-brief.md", "q4_launch-hero_v2.png", "teaser.mp4"], "code, developer notes, icons and tiny pictures are not items");
+  assert.deepEqual([by(hero).title, by(shot).title, by(page).title, by(brief).title], ["Q4 launch hero v2", "Picture for Platewise launch", "Landing", "Launch brief"]);
+  assert.equal(by(hero).why, "Make the hero picture and a landing page for the Platewise launch");
+  assert.equal(by(brief).why, "Write the launch brief for Friday");
+  assert.deepEqual(made.code.map((c: any) => [c.project, c.files, c.ai]), [["Platewise launch", 7, "Claude Code"]]);
+  assert.equal(nameOf("/x/9f8e7d6c5b4a.png", "image", "Fernway"), "Picture for Fernway");
+  assert.equal(peekText(made, by(page).id), "Dinner, planned Five trays a week.");
+  assert.equal(peekText(made, by(hero).id), null);
+  assert.equal(videoFile(made, by(clip).id)!.type, "video/mp4");
+  assert.equal(videoFile(made, by(hero).id), null);
+  // The screen's own view: date and time, size, and how many came with a reason.
+  const state = makeState(now), ws: any = state.workspaces[state.active]; ws.made = made;
+  const view = handle(state, { method: "GET", path: "/api/ui", query: {}, now } as any).data.made;
+  const v = view.shown.find((x: any) => x.file === "q4_launch-hero_v2.png");
+  assert.match(v.when, /^Today, \d{1,2}:\d\d [AP]M$/); assert.match(v.made, /^\d{1,2} \w{3} \d{4}, \d{1,2}:\d\d [AP]M$/);
+  assert.equal(v.size, "9 KB"); assert.equal(v.ext, "PNG"); assert.equal(view.explained, 5); assert.equal(view.code[0].files, 7);
+  assert.deepEqual([view.counts.image, view.counts.video, view.counts.doc, view.counts.site], [2, 1, 1, 1]);
+  // Switched off: no session is opened and nothing says why.
+  const quiet = scanMade(now, [{ dir: proj, ai: "Claude Code", at: now }], false);
+  assert.equal(quiet.why, false); assert.ok(quiet.items.every((x: any) => !x.why));
   fs.rmSync(h, { recursive: true, force: true });
 });

@@ -1,5 +1,5 @@
 // Pulls fresh numbers from every connected tool into the open workspace. Syncing only reads: nothing is written back to a tool here.
-import { GOOGLE_TOOLS, syncAnalytics, syncCalendar, syncDrive, syncGmail } from "./google.ts";
+import { GOOGLE_TOOLS, googleAccounts, mailItem, syncAnalytics, syncCalendar, syncDrive, syncGmail } from "./google.ts";
 import { matchBrands, metricoolBrands, syncBrand } from "./metricool.ts";
 import { syncLinear } from "./linear.ts";
 import { syncStripe } from "./stripe.ts";
@@ -29,9 +29,15 @@ export async function syncWorkspace(ws: any, now = Date.now(), only?: string) {
     catch (e: any) { c.status = "error"; c.detail = plainError(e, c.name); }
   };
   try {
-    await step("google-analytics", async () => { ws.sites = await syncAnalytics(ws.id, ws.sites); return `${ws.sites.length} website${ws.sites.length === 1 ? "" : "s"} found`; });
+    await step("google-analytics", async () => { ws.sites = await syncAnalytics(ws.id, ws.sites); ws.gaAccounts = googleAccounts(ws.id);
+      const off = ws.sites.filter((s: any) => s.status?.state === "error").length;
+      return `${ws.sites.length} website${ws.sites.length === 1 ? "" : "s"} found${off ? `, ${off} could not be read` : ""}`; });
     if (ws.modules?.calendar === true) await step("calendar", async () => { ws.events = await syncCalendar(ws.id, now); return "Read only, next seven days"; });
-    await step("gmail", async () => { ws.inbox = [...ws.inbox.filter((m: any) => m.tool !== "gmail"), ...(await syncGmail(ws.id))]; return "Reads senders and subject lines of unread mail"; });
+    await step("gmail", async () => {
+      ws.inbox = [...ws.inbox.filter((m: any) => m.tool !== "gmail"), ...(await syncGmail(ws.id))];
+      const n = mailToItems(ws, now);
+      return `Reads senders and subject lines of unread mail${n ? `. ${n} need${n === 1 ? "s" : ""} a reply` : ""}`;
+    });
     await step("drive", async () => { ws.files = await syncDrive(ws.id); return "Read only, recent files"; });
     await step("linear", async () => {
       const r = await syncLinear(ws.id, ws.setup?.about?.name || ws.owner, now);
@@ -71,6 +77,22 @@ export async function syncWorkspace(ws: any, now = Date.now(), only?: string) {
   } finally { running.delete(ws.id); }
 }
 
+/** Unread emails that need a reply join "Needs you", each with its next action. One that was read or answered leaves by itself;
+ *  one the owner marked done or snoozed stays as they left it. Returns how many are waiting. */
+export function mailToItems(ws: any, now: number) {
+  const owner = ws.setup?.about?.name || ws.owner || "You";
+  const old = new Map<string, any>(ws.items.filter((i: any) => String(i.id).startsWith("gm-")).map((i: any) => [i.id, i]));
+  const fresh = ws.inbox.filter((m: any) => m.tool === "gmail" && m.needsReply).map((m: any) => {
+    const n: any = mailItem(m, owner, now), o = old.get(n.id);
+    if (!o) return n;
+    const keep: any = {}; for (const k of USER_FIELDS) if (o[k] !== undefined) keep[k] = o[k];
+    return { ...n, ...keep };
+  });
+  const ids = new Set(fresh.map((i: any) => i.id));
+  ws.items = [...ws.items.filter((i: any) => !String(i.id).startsWith("gm-") || (!ids.has(i.id) && i.status !== "open")), ...fresh];
+  return fresh.filter((i: any) => i.status === "open").length;
+}
+
 /** Marks one Google app as connected or off. Each app connects on its own. */
 export function markGoogle(ws: any, tool: string, status: "connected" | "off", account = "") {
   const c = ws.connections.find((x: any) => x.id === tool);
@@ -84,5 +106,5 @@ export function clearGoogle(ws: any, tool: string) {
   if (tool === "google-analytics") ws.sites = [];
   if (tool === "calendar") ws.events = [];
   if (tool === "drive") ws.files = [];
-  if (tool === "gmail") ws.inbox = ws.inbox.filter((m: any) => m.tool !== "gmail");
+  if (tool === "gmail") { ws.inbox = ws.inbox.filter((m: any) => m.tool !== "gmail"); ws.items = ws.items.filter((i: any) => !String(i.id).startsWith("gm-")); }
 }

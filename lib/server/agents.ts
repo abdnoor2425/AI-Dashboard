@@ -28,8 +28,11 @@ type Bin = { cmd: string; pre: string[] };
 const kids = (dir: string, tail: string[]) => { try { return fs.readdirSync(dir).sort().reverse().map((v) => path.join(dir, v, ...tail)); } catch { return []; } };
 /** The Claude desktop app carries its own copy of Claude Code, one or two folders down, named by version. */
 const claudeInApp = (base: string) => { const v = kids(base, []); return [...v, ...v.flatMap((d) => kids(d, []))]; };
+/** Every "bin" folder inside a hidden folder of the home folder (~/.something/bin): where most AI apps' own installers put their command. */
+const dotBins = (h: string) => { try { return fs.readdirSync(h, { withFileTypes: true }).filter((e) => e.name.startsWith(".") && e.name.length > 1 && e.isDirectory()).slice(0, 300).map((e) => path.join(h, e.name, "bin")).filter(exists); } catch { return []; } };
 let shellDirs: string[] = [], shellAsked: Promise<void> | null = null;
-export function usualDirs(h = home(), platform = process.platform): string[] {
+export function usualDirs(h = home(), platform = process.platform): string[] { return [...new Set(usualDirsRaw(h, platform))]; }
+function usualDirsRaw(h: string, platform: string): string[] {
   const j = (...p: string[]) => path.join(h, ...p);
   if (platform === "win32") {
     const pf = process.env.ProgramFiles || "C:\\Program Files", la = localAppData(), ad = appData();
@@ -37,7 +40,7 @@ export function usualDirs(h = home(), platform = process.platform): string[] {
       j(".local", "bin"), path.join(ad, "npm"), path.join(pf, "nodejs"), j(".bun", "bin"), j(".cargo", "bin"), j("scoop", "shims"), j(".volta", "bin"), path.join(la, "Volta", "bin"),
       path.join(la, "pnpm"), path.join(la, "Microsoft", "WinGet", "Links"), path.join(la, "Microsoft", "WindowsApps"), path.join(la, "fnm_multishells"),
       ...kids(path.join(ad, "nvm"), []), ...kids(path.join(ad, "fnm", "node-versions"), ["installation"]), ...kids(path.join(la, "fnm_multishells"), []),
-      j(".claude", "local"), j(".claude", "bin"), j(".codex", "bin"), j(".gemini", "bin"), j(".grok", "bin"), j(".hermes", "bin"), j(".muse", "bin"),
+      j(".claude", "local"), j(".claude", "bin"), j(".codex", "bin"), j(".gemini", "bin"), j(".grok", "bin"), j(".grok"), j(".xai", "bin"), j(".hermes", "bin"), j(".muse", "bin"), ...dotBins(h),
       ...claudeInApp(path.join(ad, "Claude", "claude-code")),
       path.join(la, "Programs", "hermes"), path.join(la, "hermes", "bin"), path.join(la, "Programs", "Grok"), path.join(la, "Programs", "muse"), path.join(la, "Programs", "codex"),
     ];
@@ -46,7 +49,9 @@ export function usualDirs(h = home(), platform = process.platform): string[] {
     j(".local", "bin"), j("bin"), "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin",
     j(".npm-global", "bin"), j(".npm-packages", "bin"), j(".npm", "bin"), j(".bun", "bin"), j(".cargo", "bin"), j(".volta", "bin"), j(".deno", "bin"), j(".yarn", "bin"),
     j("Library", "pnpm"), j(".local", "share", "pnpm"), j(".asdf", "shims"), j(".local", "share", "mise", "shims"), j(".nodenv", "shims"), j(".pyenv", "shims"),
-    j(".claude", "local"), j(".claude", "bin"), j(".codex", "bin"), j(".gemini", "bin"), j(".grok", "bin"), j(".hermes", "bin"), j(".hermes", "hermes-agent", "venv", "bin"), j(".muse", "bin"), j(".meta", "bin"),
+    j(".claude", "local"), j(".claude", "bin"), j(".codex", "bin"), j(".gemini", "bin"), j(".grok", "bin"), j(".grok"), j(".xai", "bin"), j(".local", "share", "grok", "bin"), j(".hermes", "bin"), j(".hermes", "hermes-agent", "venv", "bin"),
+    j(".muse", "bin"), j(".meta", "bin"), j(".local", "share", "muse", "bin"), j(".config", "muse", "bin"), ...kids("/opt/homebrew/Caskroom/muse-code", []), ...kids("/usr/local/Caskroom/muse-code", []),
+    ...dotBins(h),
     ...kids(j(".nvm", "versions", "node"), ["bin"]), ...kids(j(".local", "share", "fnm", "node-versions"), ["installation", "bin"]), ...kids(j("Library", "Application Support", "fnm", "node-versions"), ["installation", "bin"]), ...kids(j(".local", "share", "nvm"), ["bin"]),
     ...claudeInApp(j("Library", "Application Support", "Claude", "claude-code")), ...claudeInApp(j(".config", "Claude", "claude-code")), "/Applications/Codex.app/Contents/Resources", "/Applications/Codex.app/Contents/MacOS",
     "/snap/bin", j(".nix-profile", "bin"), "/run/current-system/sw/bin", "/var/lib/flatpak/exports/bin", j(".local", "share", "flatpak", "exports", "bin"), j(".linuxbrew", "bin"),
@@ -65,7 +70,7 @@ function askShell() {
     let sh = process.env.SHELL || "";
     try { sh ||= os.userInfo().shell || ""; } catch { /* no shell on record */ }
     if (!sh || !exists(sh)) sh = mac ? "/bin/zsh" : "/bin/bash";
-    execFile(sh, ["-ilc", 'printf "__AID__%s__AID__" "$PATH"'], { timeout: 6000, cwd: home(), windowsHide: true }, (_e, out) => {
+    execFile(sh, ["-ilc", 'printf "__AID__%s__AID__" "$PATH"'], { timeout: 12000, cwd: home(), windowsHide: true }, (_e, out) => {
       const m = String(out || "").match(/__AID__([\s\S]*?)__AID__/);
       if (m) shellDirs = m[1].split(":").filter((d) => d && path.isAbsolute(d));
       done();
@@ -87,7 +92,8 @@ function run(cmd: string, args: string[], timeout: number, input?: string) {
     const child = execFile(cmd, args, { timeout, cwd: os.tmpdir(), maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env, PATH: searchPath().join(path.delimiter) } }, (e: any, stdout, stderr) => {
       resolve({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, out: String(stdout || ""), err: String(stderr || e?.message || "") });
     });
-    if (input != null) { child.stdin?.end(input); }
+    // Always close its input, so a command that waits to be typed to cannot hold the scan up.
+    if (input != null) child.stdin?.end(input); else child.stdin?.end();
   });
 }
 
@@ -196,10 +202,63 @@ const marked = (id: string) => ({
 const any = (...p: string[]) => p.some(exists);
 const grokMark = () => path.join(process.env.KEYSTONE_HOME || path.join(process.cwd(), ".keystone"), "grok-linked");
 
+/* ---------- Finding an AI app: its command, then the folder it leaves behind, then its name among the installed apps ---------- */
+
+export type Seen = { how: "command" | "settings" | "app" | "you"; where: string };
+type Clue = { bins: string[]; starts?: string[]; paths: (h: string) => string[]; app?: RegExp };
+const hj = (h: string, ...p: string[]) => path.join(h, ...p);
+/** An installed app by its exact name, with or without the ending the system gives it. "Muse Hub" is not "Muse", and a folder called claude-code is not the Claude app. */
+const appNamed = (...names: string[]) => new RegExp("^(?:" + names.map((n) => n.replace(/ /g, "[ _-]?")).join("|") + ")(?:\\.app|\\.lnk|\\.desktop|\\.exe)?$", "i");
+export const CLUES: Record<string, Clue> = {
+  "claude-code": { bins: ["claude"], paths: (h) => [hj(h, ".claude.json"), hj(h, ".claude")] },
+  codex: { bins: ["codex"], paths: (h) => [process.env.CODEX_HOME || hj(h, ".codex")], app: appNamed("codex") },
+  "claude-app": { bins: [], paths: (h) => [hj(h, "Library", "Application Support", "Claude"), hj(h, ".config", "Claude"), path.join(appData(), "Claude"), path.join(localAppData(), "AnthropicClaude")], app: appNamed("claude") },
+  gemini: { bins: ["gemini"], paths: (h) => [hj(h, ".gemini")] },
+  cursor: { bins: [], paths: (h) => [hj(h, ".cursor"), path.join(localAppData(), "Programs", "cursor")], app: appNamed("cursor") },
+  // Grok Build (xAI): the command is `grok`; its own installer also leaves `xai-grok-pager` and keeps settings in ~/.grok.
+  grok: { bins: ["grok", "xai-grok-pager", "grok-build"], starts: ["grok-", "xai-grok"], paths: (h) => [hj(h, ".grok"), hj(h, ".config", "grok"), hj(h, ".xai"), hj(h, "Library", "Application Support", "Grok"), hj(h, "Library", "Application Support", "xAI")], app: appNamed("grok", "grok build", "grok desktop", "xai grok") },
+  hermes: { bins: ["hermes"], paths: (h) => [hj(h, ".hermes")], app: appNamed("hermes", "hermes agent") },
+  // Muse Code (Meta): the command is `muse`, sometimes only as `muse-bin-<version>`. Settings are in ~/.config/muse and sessions in ~/.local/share/muse.
+  muse: { bins: ["muse", "muse-code"], starts: ["muse-bin-", "muse-code"], paths: (h) => [hj(h, ".config", "muse"), hj(h, ".local", "share", "muse"), hj(h, ".muse"), hj(h, "Library", "Application Support", "muse"), hj(h, "Library", "Application Support", "Muse Code"), "/opt/homebrew/Caskroom/muse-code", "/usr/local/Caskroom/muse-code", path.join(appData(), "muse"), path.join(localAppData(), "muse")], app: appNamed("muse", "muse code") },
+};
+/** The folders that hold installed apps, so an app is found by its name whatever else it left behind. */
+export function appFolders(h = home(), platform = process.platform): string[] {
+  if (platform === "darwin") return ["/Applications", hj(h, "Applications"), "/Applications/Setapp"];
+  if (platform === "win32") return [path.join(localAppData(), "Programs"), process.env.ProgramFiles || "C:\\Program Files", path.join(appData(), "Microsoft", "Windows", "Start Menu", "Programs")];
+  return [hj(h, ".local", "share", "applications"), "/usr/share/applications", "/opt", hj(h, "Applications")];
+}
+const names = (dir: string) => { try { return fs.readdirSync(dir); } catch { return [] as string[]; } };
+const byHand = (id: string) => path.join(process.env.KEYSTONE_HOME || path.join(process.cwd(), ".keystone"), id + "-added");
+/** A command whose name only starts the right way, such as muse-bin-1.4.2. */
+function startsWith(prefixes: string[], dirs: string[]): string | null {
+  for (const d of dirs) for (const n of names(d)) if (prefixes.some((x) => n.toLowerCase().startsWith(x)) && runnable(path.join(d, n))) return path.join(d, n);
+  return null;
+}
+/** Where an AI app was seen on this computer, or null. `h`, `dirs` and `apps` are given by tests. */
+export async function whereIs(id: string, h = home(), dirs?: string[], apps?: string[]): Promise<Seen | null> {
+  const clue = CLUES[id];
+  if (!clue) return null;
+  for (const b of clue.bins) {
+    const hit = dirs ? lookFor(b, dirs)[0] : (await findBin(b))?.cmd;
+    if (hit) return { how: "command", where: hit };
+  }
+  const loose = clue.starts ? startsWith(clue.starts, dirs || searchPath()) : null;
+  if (loose) return { how: "command", where: loose };
+  const left = clue.paths(h).find(exists);
+  if (left) return { how: "settings", where: left };
+  if (clue.app) for (const dir of apps || appFolders(h)) {
+    const n = names(dir).find((x) => clue.app!.test(x) && !/uninstall/i.test(x));
+    if (n) return { how: "app", where: path.join(dir, n) };
+  }
+  if (!dirs && exists(byHand(id))) return { how: "you", where: "Added by you" };
+  return null;
+}
+const seen = (id: string) => async () => !!(await whereIs(id));
+
 export const AGENTS: Agent[] = [
   {
     id: "claude-code", name: "Claude Code", kind: "cli", maker: "Anthropic", answers: true, getUrl: "https://docs.claude.com/en/docs/claude-code/setup",
-    installed: async () => !!(await findBin("claude")) || any(claudeCodeFile(), path.join(home(), ".claude")),
+    installed: seen("claude-code"),
     connected: async () => jsonHas(claudeCodeFile()) || (!!(await findBin("claude")) && (await runBin("claude", ["mcp", "get", SERVER_NAME], 15000).catch(() => ({ code: 1 }))).code === 0),
     connect: async () => {
       const { command, args } = serverCommand();
@@ -213,28 +272,28 @@ export const AGENTS: Agent[] = [
   },
   {
     id: "codex", name: "Codex", kind: "cli", maker: "OpenAI", answers: true, getUrl: "https://github.com/openai/codex",
-    installed: async () => !!(await findBin("codex")) || any(path.dirname(codexConfig()), "/Applications/Codex.app"),
+    installed: seen("codex"),
     connected: async () => codexHas(),
     connect: async () => codexAdd(),
     disconnect: async () => { try { const f = codexConfig(); fs.writeFileSync(f, tomlStrip(fs.readFileSync(f, "utf8"))); } catch { /* nothing to remove */ } },
   },
   {
     id: "claude-app", name: "Claude desktop app", kind: "app", maker: "Anthropic", answers: false, getUrl: "https://claude.ai/download",
-    installed: async () => exists(claudeAppDir()) || (win ? exists(path.join(localAppData(), "AnthropicClaude")) : mac ? exists("/Applications/Claude.app") : false),
+    installed: seen("claude-app"),
     connected: async () => jsonHas(claudeAppFile()),
     connect: async () => jsonAdd(claudeAppFile(), "Claude"),
     disconnect: async () => jsonRemove(claudeAppFile()),
   },
   {
     id: "gemini", name: "Gemini CLI", kind: "cli", maker: "Google", answers: true, getUrl: "https://github.com/google-gemini/gemini-cli",
-    installed: async () => !!(await findBin("gemini")) || any(path.join(home(), ".gemini")),
+    installed: seen("gemini"),
     connected: async () => jsonHas(geminiFile()),
     connect: async () => jsonAdd(geminiFile(), "Gemini CLI"),
     disconnect: async () => jsonRemove(geminiFile()),
   },
   {
     id: "cursor", name: "Cursor", kind: "app", maker: "Anysphere", answers: false, getUrl: "https://cursor.com/downloads",
-    installed: async () => exists(path.join(home(), ".cursor")) || (win ? exists(path.join(localAppData(), "Programs", "cursor")) : mac ? exists("/Applications/Cursor.app") : false),
+    installed: seen("cursor"),
     connected: async () => jsonHas(cursorFile()),
     connect: async () => jsonAdd(cursorFile(), "Cursor"),
     disconnect: async () => jsonRemove(cursorFile()),
@@ -244,15 +303,15 @@ export const AGENTS: Agent[] = [
     // Grok's command-line app answers questions and runs the Decision Room. It keeps no list of outside tools, so there is nothing to write into it:
     // the dashboard remembers the owner's choice in a small file of its own.
     id: "grok", name: "Grok", kind: "cli", maker: "xAI", answers: true, getUrl: "",
-    installed: async () => !!(await findBin("grok")) || any(path.join(home(), ".grok"), "/Applications/Grok.app"),
+    installed: seen("grok"),
     connected: async () => exists(grokMark()),
     connect: async () => { fs.mkdirSync(path.dirname(grokMark()), { recursive: true }); fs.writeFileSync(grokMark(), "connected\n"); },
     disconnect: async () => { try { fs.unlinkSync(grokMark()); } catch { /* nothing to remove */ } },
   },
   // Hermes (Nous Research) answers one question at a time from the command line, so it can answer in the dashboard too.
-  { id: "hermes", name: "Hermes", kind: "cli", maker: "Nous Research", answers: true, getUrl: "https://hermes-agent.nousresearch.com/docs", installed: async () => !!(await findBin("hermes")) || any(path.join(home(), ".hermes"), "/Applications/Hermes.app"), ...marked("hermes") },
-  // Muse Code (Meta) is found and remembered. It does not answer inside the dashboard yet.
-  { id: "muse", name: "Muse Code", kind: "cli", maker: "Meta", answers: false, getUrl: "", installed: async () => !!(await findBin("muse")) || any(path.join(home(), ".muse")), ...marked("muse") },
+  { id: "hermes", name: "Hermes", kind: "cli", maker: "Nous Research", answers: true, getUrl: "https://hermes-agent.nousresearch.com/docs", installed: seen("hermes"), ...marked("hermes") },
+  // Muse Code (Meta) answers one request at a time with `muse exec`, so it can answer in the dashboard too.
+  { id: "muse", name: "Muse Code", kind: "cli", maker: "Meta", answers: true, getUrl: "", installed: seen("muse"), ...marked("muse") },
 ];
 
 function sub(a: Agent, installed: boolean, connected: boolean) {
@@ -262,7 +321,7 @@ function sub(a: Agent, installed: boolean, connected: boolean) {
   if (a.id === "cursor") return "Ask about your dashboard in Cursor's chat.";
   if (a.id === "grok") return "By xAI. Answers in the dashboard and runs the Decision Room.";
   if (a.id === "hermes") return "By Nous Research. Answers in the dashboard and runs the Decision Room.";
-  if (a.id === "muse") return "By Meta. Found on this computer.";
+  if (a.id === "muse") return "By Meta. Answers in the dashboard and runs the Decision Room.";
   return `By ${a.maker}. Answers in the dashboard and in your terminal.`;
 }
 
@@ -271,7 +330,10 @@ export async function listAgents() {
   return Promise.all(AGENTS.map(async (a) => {
     const installed = await a.installed().catch(() => false);
     const connected = installed ? await a.connected().catch(() => false) : false;
-    return { id: a.id, name: a.name, kind: a.kind, maker: a.maker, answers: a.answers, installed, connected, getUrl: a.getUrl, sub: sub(a, installed, connected) };
+    const at = installed ? await whereIs(a.id).catch(() => null) : null;
+    // Where it was found, in plain words. An app that was only added by hand, or seen without its command, cannot write answers here.
+    const found = !at ? "" : at.how === "you" ? "Added by you" : at.how === "command" ? "Its command is at " + at.where : at.how === "app" ? "The app is at " + at.where : "Its folder is at " + at.where;
+    return { id: a.id, name: a.name, kind: a.kind, maker: a.maker, answers: a.answers, installed, connected, getUrl: a.getUrl, sub: sub(a, installed, connected), found, how: at?.how || null, byHand: exists(byHand(a.id)) };
   }));
 }
 
@@ -284,6 +346,15 @@ export async function connectAgent(id: string) {
   if (!(await a.connected())) throw new Error(`${a.name} did not keep the connection. Try again, or restart ${a.name}.`);
 }
 
+/** "Add it myself": the owner says this AI is on the computer, for the rare case no scan can see it. Taking it back is the same call with on = false. */
+export function addByHand(id: string, on = true) {
+  const a = AGENTS.find((x) => x.id === id);
+  if (!a || a.kind === "cloud") throw new Error("That AI can't be added by hand.");
+  cache.clear();
+  if (on) { fs.mkdirSync(path.dirname(byHand(id)), { recursive: true }); fs.writeFileSync(byHand(id), "added by the owner\n"); }
+  else { try { fs.unlinkSync(byHand(id)); } catch { /* nothing to take back */ } try { fs.unlinkSync(mark(id)); } catch { /* was not linked */ } }
+}
+
 export async function disconnectAgent(id: string) {
   const a = AGENTS.find((x) => x.id === id);
   if (!a) throw new Error("No such AI app.");
@@ -293,8 +364,11 @@ export async function disconnectAgent(id: string) {
 /** A plain report of what the scan sees on this computer, for fixing a scan that misses something. Paths and yes or no only. */
 export async function scanReport() {
   await askShell();
-  const bins = ["claude", "codex", "gemini", "grok", "hermes", "muse", "node"];
+  const bins = ["claude", "codex", "gemini", "grok", "xai-grok-pager", "hermes", "muse", "node"];
   const found = Object.fromEntries(await Promise.all(bins.map(async (b) => [b, (await findBin(b))?.cmd || null])));
-  const homes = Object.fromEntries([".claude", ".claude.json", ".codex", ".gemini", ".grok", ".hermes", ".muse", ".cursor"].map((f) => [f, exists(path.join(home(), f))]));
-  return { platform: process.platform, node: process.execPath, commands: found, settingsFolders: homes, fromShell: shellDirs.length, lookedIn: searchPath().filter(exists), agents: await listAgents() };
+  const homes = Object.fromEntries([".claude", ".claude.json", ".codex", ".gemini", ".grok", ".xai", ".hermes", ".muse", ".config/muse", ".local/share/muse", ".cursor"].map((f) => [f, exists(path.join(home(), ...f.split("/")))]));
+  // App names that look like an AI, so a missed one can be recognised. Names only.
+  const apps = appFolders().flatMap((d) => names(d).filter((n) => /grok|xai|muse|claude|codex|cursor|hermes|gemini|chatgpt|copilot|perplexity|ollama|lm studio/i.test(n)).map((n) => path.join(d, n))).slice(0, 60);
+  const seenAt = Object.fromEntries(await Promise.all(Object.keys(CLUES).map(async (id) => [id, await whereIs(id).catch(() => null)])));
+  return { platform: process.platform, node: process.execPath, commands: found, settingsFolders: homes, apps, seen: seenAt, fromShell: shellDirs.length, lookedIn: searchPath().filter(exists), agents: await listAgents() };
 }

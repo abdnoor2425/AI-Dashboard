@@ -5,6 +5,7 @@ import { useApi, useApp } from "@/lib/client";
 import { clock, compact, dayName } from "@/lib/format";
 import { AreaChart, HBars, Spark } from "@/components/charts";
 import { MetricoolFile } from "@/components/metricool-file";
+import { SocialReport } from "@/components/social-report";
 import { Delta, Empty, Fold, Icon, Load, Mark, Num, Page, SampleTag, Section, SkelCards, SourceLine } from "@/components/ui";
 
 function SocialInner() {
@@ -27,15 +28,16 @@ function SocialInner() {
         ) : (
           <div className="stack">
             <Section>
-              <div className="card pad">
+              {!(d.rich && d.file?.totals) && <div className="card pad">
                 <div className="flex gap-8 flex-wrap items-end">
                   <div><div className="flex items-center gap-2"><span className="t-cap" style={{ fontSize: 13 }}>Reach this week</span><Delta d={d.delta} /></div><div className="t-big" style={{ marginTop: 6 }}><Num value={d.totals.reach} /></div></div>
                   <div><div className="t-cap" style={{ fontSize: 13 }}>Followers</div><div className="t-big" style={{ marginTop: 6 }}><Num value={d.totals.followers} /></div></div>
                 </div>
                 <p className="muted" style={{ margin: "12px 0 4px", fontSize: 16 }}>{d.sentence}</p>
-                <AreaChart data={d.reach} label="Reach per day" height={200} />
-              </div>
-              <SourceLine source={d.file?.used ? `${d.source} (${d.file.name})` : d.source} at={d.lastSync} extra="reach is added across networks, so one person can be counted twice" />
+                {d.reach.length > 1 && <AreaChart data={d.reach} label="Reach per day" height={200} />}
+              </div>}
+              {d.rich && d.file?.files?.length > 0 && <div className="flex flex-wrap gap-2" style={{ marginBottom: d.file?.totals ? 0 : 12, marginTop: d.file?.totals ? 0 : 12 }}>{d.file.files.map((f: any) => <span className="chip" key={f.name}><Icon name="files" size={13} />{f.name}{f.networks?.length ? ` · ${f.networks.length} network${f.networks.length === 1 ? "" : "s"}` : ""}</span>)}</div>}
+              <SourceLine source={d.file?.used ? `${d.source} (${d.file.name})` : d.source} at={d.lastSync} extra={d.rich && d.file?.totals ? "every number is as the report gives it" : "reach is added across networks, so one person can be counted twice"} />
               {!app.boot.workspace.sample && (d.file?.used || d.fileProblem) && (
                 <div className="card group" style={{ marginTop: 12 }}>
                   <button className="row flush" onClick={() => setFile((f) => !f)} aria-expanded={file}><span className="glyph"><Icon name="files" size={16} /></span><span className="row-main"><span className="row-title" style={{ display: "block" }}>Update the Metricool file</span><span className="row-sub">{d.fileProblem ? `${d.fileProblem.file} could not be used` : "Drop in a newer export, or let your AI save one"}</span></span><Icon name="chevron" size={15} className="chev" /></button>
@@ -46,7 +48,9 @@ function SocialInner() {
 
             {d.pending.length > 0 && <Link href="/connections" className="notice"><span className="dot warn" /><span style={{ flex: 1 }}>{d.pending.map((p: any) => p.name).join(", ")} {d.pending.length > 1 ? "are" : "is"} left out until {d.pending.length > 1 ? "their brands are" : "its brand is"} confirmed in Metricool.</span><Icon name="chevron" size={15} className="chev" /></Link>}
 
-            <Section title="By network" i={1}>
+            {d.rich && <SocialReport d={d} />}
+
+            {!d.rich && <Section title="By network" i={1}>
               <div className="grid-auto">
                 {d.networks.map((n: any, i: number) => (
                   <div key={n.id} className="card rise" style={{ ["--i" as any]: i, overflow: "hidden" }}>
@@ -61,9 +65,9 @@ function SocialInner() {
                   </div>
                 ))}
               </div>
-            </Section>
+            </Section>}
 
-            <div className="grid-2">
+            {!d.rich && <div className="grid-2">
               <Section title="Best post this week" i={2}>
                 {d.best ? (
                   <div className="card pad">
@@ -84,7 +88,7 @@ function SocialInner() {
                   {d.upNext.length ? d.upNext.map((u: any) => <div className="row" key={u.id}><Mark name={u.site} color={u.color} /><span className="row-main"><span className="row-title" style={{ display: "block" }}>{u.title}</span><span className="row-sub">{u.site} · {u.network}</span></span><span className="chip num">{dayName(u.at)} {clock(u.at)}</span></div>) : <Empty title="Nothing scheduled"><p>Posts you schedule in Metricool show here.</p></Empty>}
                 </div>
               </Section>
-            </div>
+            </div>}
 
             {d.perSite && <Section title="By website" i={4}><div className="card pad"><HBars rows={d.perSite.map((s: any) => ({ label: s.name, value: s.reach, color: s.color, sub: (s.delta >= 0 ? "+" : "−") + Math.abs(Math.round((s.delta || 0) * 100)) + "%" }))} /></div></Section>}
 

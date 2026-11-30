@@ -98,7 +98,7 @@ const KIND: Record<string, string> = { approval: "Approve", reply: "Reply", deci
 function needCard(i: any, now: number) {
   const [t0, col] = tool(i.sources?.[0]?.tool || "manual"), [due, hot] = dueText(i.due, now), link = (i.sources || []).find((s: any) => /^https?:/.test(s.url || ""));
   const rows: any[] = [];
-  if (i.nextStep) rows.push(["Next step", i.nextStep]);
+  if (i.nextStep) rows.push(["Next action", i.nextStep]);
   if (i.consequence) rows.push(["If it waits", i.consequence]);
   if (i.owner) rows.push(["Owner", i.waitingOn === "other" ? "You are waiting on " + i.owner : i.owner]);
   if (i.topReasons?.length) rows.push(["Why it ranks here", i.topReasons.join(". ")]);
@@ -116,7 +116,9 @@ function needsView(ws: any, now: number) {
   return {
     total: q.needsYou.length, today: q.needsYou.filter((i: any) => i.due != null && i.due - now <= DAY).length, waiting: q.team.length,
     done24: q.done.filter((d: any) => d.status === "done" && (d.doneAt || 0) >= now - DAY).length,
-    rows: top.map((i: any) => { const [due, hot] = dueText(i.due, now); return { id: i.id, t: i.title, sub: [tool(i.sources?.[0]?.tool || "manual")[0], i.scopeLabel, due].filter(Boolean).join(" · "), tag: KIND[i.kind] || "Open", cls: hot || i.urgentFlag ? "hot" : "", card: needCard(i, now) }; }),
+    rows: top.map((i: any) => { const [due, hot] = dueText(i.due, now), from = i.sources?.[0]?.tool || "manual"; return { id: i.id, t: i.title, from: tool(from)[0], col: tool(from)[1], next: i.nextStep || "", sub: [tool(from)[0], i.scopeLabel, due].filter(Boolean).join(" · "), tag: KIND[i.kind] || "Open", cls: hot || i.urgentFlag ? "hot" : "", card: needCard(i, now) }; }),
+    // Where the list comes from, so it is plain that both the tasks and the mail are in it.
+    from: { linear: q.needsYou.filter((i: any) => i.sources?.[0]?.tool === "linear").length, gmail: q.needsYou.filter((i: any) => i.sources?.[0]?.tool === "gmail").length, linearOn: conn(ws, "linear")?.status === "connected", gmailOn: conn(ws, "gmail")?.status === "connected" },
   };
 }
 
@@ -179,12 +181,18 @@ function madeView(ws: any, now: number) {
   const view = items.map((x: any) => {
     const day = Math.min(13, Math.max(0, Math.floor((end - 1 - x.at) / DAY)));
     perDay[13 - day]++; ais[x.ai] = (ais[x.ai] || 0) + 1;
-    return { id: x.id, title: x.title, type: x.type, ai: x.ai, project: x.project || "", path: x.path || "", day, when: day === 0 ? "Today" : day === 1 ? "Yesterday" : day + " days ago", txt: x.title.replace(/\.[a-z0-9]+$/i, ""), pic: x.type === "image" };
+    const at = new Date(x.at), clock = at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }), date = at.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+    const file = x.file || String(x.path || x.title).split(/[\\/]/).pop() || x.title, kb = (x.size || 0) / 1024;
+    return { id: x.id, title: x.title, file, type: x.type, ai: x.ai, project: x.project || "", path: x.path || "", day, when: (day === 0 ? "Today" : day === 1 ? "Yesterday" : date.replace(/ \d{4}$/, "")) + ", " + clock, made: date + ", " + clock,
+      why: x.why || "", size: !x.size ? "" : kb < 1 ? x.size + " bytes" : kb < 1024 ? Math.round(kb) + " KB" : (kb / 1024).toFixed(1) + " MB", ext: (/\.([a-z0-9]+)$/i.exec(file)?.[1] || "").toUpperCase(),
+      txt: x.title.replace(/\.[a-z0-9]+$/i, ""), pic: x.type === "image", peek: /\.(md|mdx|txt|csv|html?)$/i.test(file) };
   });
+  const code = (m.code || []).map((c: any) => ({ project: c.project, ai: c.ai, files: c.files, when: since(c.at, now) }));
   const count = (t: string[]) => view.filter((x: any) => t.includes(x.type)).length;
   return {
     state: m.when ? (view.length ? "ok" : "empty") : "off", old: !!m.when && now - m.when > HOUR, when: since(m.when, now), from: new Date(end - 14 * DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long" }), total: view.length, shown: view.slice(0, 240),
-    perDay, ais: Object.entries(ais).sort((a, b) => b[1] - a[1]), counts: { image: count(["image"]), video: count(["video"]), other: count(["doc", "code", "site"]) },
+    perDay, ais: Object.entries(ais).sort((a, b) => b[1] - a[1]), counts: { image: count(["image"]), video: count(["video"]), doc: count(["doc"]), site: count(["site"]), other: count(["doc", "code", "site"]) },
+    code, why: m.why !== false, explained: view.filter((x: any) => x.why).length,
     last24: (m.items || []).filter((x: any) => x.at >= now - DAY).length, roots: m.roots || [],
   };
 }

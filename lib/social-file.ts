@@ -3,8 +3,14 @@
 // This part is pure: it turns a table, a JSON document or plain text into the same shape the Metricool connection produces.
 import { DAY } from "./rand.ts";
 
-export type FileNetwork = { id: string; name: string; followers: number; followersDelta: number; reach: number; reachPrev: number; series: { t: number; v: number }[] };
-export type SocialFile = { file: string; at: number; rows: number; from: number | null; to: number | null; brands: Record<string, FileNetwork[]> };
+/** One number with its change on the period before, in percent, when the file gives one. */
+export type Stat = { label: string; value: number; pct: number | null };
+export type SocialPost = { at: number; when: string; text: string; views: number | null; interactions: number | null; network?: string; stats?: [string, string][] };
+export type FileNetwork = { id: string; name: string; followers: number; followersDelta: number; reach: number; reachPrev: number; series: { t: number; v: number }[];
+  /** Filled from a full report: every number the report holds for this network, in the report's own groups, its posts and its audience lists. */
+  reachLabel?: string; interactions?: number; posts?: number; sum?: Record<string, Stat>; groups?: { title: string; items: Stat[] }[]; lists?: { title: string; rows: [string, number][] }[]; top?: SocialPost[]; from?: string };
+export type SocialFile = { file: string; at: number; rows: number; from: number | null; to: number | null; brands: Record<string, FileNetwork[]>;
+  kind?: "report"; files?: { name: string; at: number; networks: string[] }[]; totals?: Record<string, Stat>; top?: SocialPost[] };
 
 const NETS: [string, string, RegExp][] = [
   ["instagram", "Instagram", /\b(instagram|insta|ig)\b/], ["facebook", "Facebook", /\b(facebook|fb|meta)\b/], ["tiktok", "TikTok", /\b(tiktok|tik tok)\b/],
@@ -245,5 +251,135 @@ export const FILE_HELP = {
   formats: ["csv", "xlsx", "json", "pdf"],
   simplest: "A CSV with the columns: date, network, followers, reach. One row per network per day, for at least the last 14 days. Add a brand column when there is more than one website.",
   json: { networks: [{ network: "instagram", followers: 12840, followersDelta: 96, reach: 48210, reachPrev: 45100, series: [{ date: "2026-11-22", reach: 7020 }] }] },
-  note: "Save the newest export into the folder. The dashboard shows the newest file and keeps nothing else.",
+  note: "Save the exports into the folder, one file or one per network. The dashboard reads every file there, and a newer file replaces an older one for the same network.",
 };
+
+/* ---------- A Metricool report saved as PDF ("Social Media Insights") ----------
+   Each page is read on its own. The words of a page come out as: the numbers, then the date range, then the page's title and the account name.
+   The first pages add every network up (Followers, Impressions, Interactions, Posts). Then each network has its own pages, starting at "Community growth".
+   The network's logo is a picture, so those pages do not say which network they are: it is worked out from the order and the follower count. */
+const R_RANGE = /^(\d{1,2} [A-Za-z]{3,9} \d{2,4})\s*-\s*(\d{1,2} [A-Za-z]{3,9} \d{2,4})$/, R_NUM = /^-?\d[\d,]*(?:\.\d+)?$/, R_PCT = /^[-+]?\d[\d,]*(?:\.\d+)?%$/, R_DAY = /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/, R_TIME = /^(\d{1,2}:\d\d [AP]M)\s*/;
+const num = (s: string) => Number(s.replace(/,/g, "")), pctOf = (s: string) => Number(s.replace(/[,%+]/g, ""));
+const SUMS: Record<string, string> = { followers: "followers", impressions: "impressions", interactions: "interactions", posts: "posts" };
+type PageIn = { body: string[]; title: string; brand: string; range: RegExpExecArray | null };
+
+/** "Label / value / +1.2%" runs, in reading order. A label can wrap over two lines. `first` is a number that came before any label: a page's total. */
+function statsOf(lines: string[]): { first: Stat | null; items: Stat[] } {
+  const items: Stat[] = []; let label: string[] = [], first: Stat | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (R_PCT.test(l)) continue;
+    if (!R_NUM.test(l)) { label.push(l); if (label.length > 3) label = [l]; continue; }
+    const s: Stat = { label: label.join(" ").slice(0, 40), value: num(l), pct: R_PCT.test(lines[i + 1] || "") ? pctOf(lines[i + 1]) : null };
+    if (label.length) items.push(s); else if (!items.length && !first) first = s;
+    label = [];
+  }
+  return { first, items };
+}
+
+/** The rows of a ranking page: a day, a time, the post's words, then "Go" and its numbers. */
+function postsOf(lines: string[]): { key: string; post: SocialPost; nums: string[] }[] {
+  const out: { key: string; post: SocialPost; nums: string[] }[] = [];
+  const head = lines.find((l) => /^Published\b.*\bText\b/.test(l)), cols = head ? head.replace(/^Published\s+(Type\s+)?Text\s*/, "").split(/\s+/).filter(Boolean) : [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!R_DAY.test(lines[i])) continue;
+    const day = lines[i]; let time = "", words: string[] = [], nums: string[] | null = null, j = i + 1;
+    for (; j < lines.length && !R_DAY.test(lines[j]); j++) {
+      let l = lines[j];
+      const tm = R_TIME.exec(l); if (tm && !time) { time = tm[1]; l = l.slice(tm[0].length); }
+      const go = /(?:^|\s)Go(?:\s+(.*))?$/.exec(l);
+      if (go) { words.push(l.slice(0, go.index)); nums = (go[1] || "").split(/\s+/).filter(Boolean); j++; break; }
+      if (l) words.push(l);
+    }
+    i = j - 1;
+    if (!nums) continue;
+    const t = Date.parse(`${day} ${time || "12:00 PM"} UTC`), plain = nums.filter((n) => R_NUM.test(n));
+    const text = words.join(" ").replace(/\s+/g, " ").replace(/\s*\.\.\.$/, "…").trim();
+    const stats = cols.length && cols.length === nums.length ? cols.map((c, k) => [c, nums![k]] as [string, string]).filter((x) => x[1] !== "-") : undefined;
+    out.push({ key: `${day} ${time}`, nums, post: { at: Number.isFinite(t) ? t : 0, when: `${day.replace(/, \d{4}$/, "")}${time ? ", " + time : ""}`, text: text || "A post with no words", views: plain.length ? num(plain[0]) : null, interactions: null, stats } });
+  }
+  return out;
+}
+
+/** True when the pages look like a Metricool report rather than a table that happened to be saved as PDF. */
+export const isReport = (pages: string[]) => pages.filter((p) => p.split("\n").some((l) => R_RANGE.test(l.trim()))).length >= 3 && pages.some((p) => /\b(Followers|Impressions)\b/.test(p));
+
+export function socialFromReport(pagesText: string[], file: string, at: number): SocialFile {
+  const pages: PageIn[] = pagesText.map((p) => {
+    const lines = p.split(/\r?\n/).map((l) => l.trim()).filter(Boolean), d = lines.findIndex((l) => R_RANGE.test(l));
+    return d < 0 ? { body: lines, title: "", brand: "", range: null } : { body: lines.slice(0, d), title: lines[d + 1] || "", brand: lines[d + 2] || "", range: R_RANGE.exec(lines[d]) };
+  });
+  const range = pages.find((p) => p.range)?.range || null;
+  const dayMs = (s?: string) => { const t = s ? Date.parse(s.replace(/ (\d\d)$/, " 20$1") + " UTC") : NaN; return Number.isFinite(t) ? t : null; };
+  const nets = new Map<string, FileNetwork>(), order: string[] = [], totals: Record<string, Stat> = {};
+  const net = (id: string, name: string) => { let n = nets.get(id); if (!n) { n = { id, name, followers: 0, followersDelta: 0, reach: 0, reachPrev: 0, series: [], reachLabel: "Impressions", sum: {}, groups: [], lists: [], top: [], from: file }; nets.set(id, n); order.push(id); } return n; };
+  // 1. The pages that add every network up.
+  let firstOwn = pages.length; const overall: ReturnType<typeof postsOf> = [];
+  pages.forEach((p, i) => {
+    const key = SUMS[p.title.toLowerCase()];
+    const st = statsOf(p.body), named = st.items.filter((s) => networkOf(s.label));
+    if (key && named.length >= 2) {
+      if (st.first) totals[key] = { ...st.first, label: p.title };
+      for (const s of named) { const id = networkOf(s.label)!; net(id.id, id.name).sum![key] = { ...s, label: p.title }; }
+    } else if (/^community growth$/i.test(p.title) && i < firstOwn) firstOwn = i;
+  });
+  if (!nets.size) throw new Error(NOTHING);
+  for (let i = 0; i < firstOwn; i++) if (/^ranking/i.test(pages[i].title) || (!pages[i].range && pages[i].body.some((l) => R_DAY.test(l))) || (pages[i].range && !pages[i].title)) overall.push(...postsOf(pages[i].body));
+  for (const r of overall) { const plain = r.nums.filter((n) => R_NUM.test(n)); r.post.interactions = plain.length > 1 ? num(plain[1]) : null; }
+  // 2. Each network's own pages.
+  const HINT: [RegExp, string][] = [[/^pins$|pin clicks/i, "pinterest"], [/^subscribers$/i, "youtube"], [/^paid followers$/i, "linkedin"], [/^retweets$|^reposts$/i, "x"]];
+  let cur: FileNetwork | null = null, at0 = 0, rankTitle = "";
+  for (let i = firstOwn; i < pages.length; i++) {
+    const p = pages[i], st = statsOf(p.body), ranking = /^ranking/i.test(p.title) || (!p.title && p.body.some((l) => R_DAY.test(l)));
+    if (/^community growth$/i.test(p.title)) {
+      const hint = HINT.find(([re]) => st.items.some((s) => re.test(s.label)))?.[1];
+      const fol = st.items.find((s) => /^(followers|subscribers)$/i.test(s.label))?.value;
+      const left = order.slice(at0);
+      const id = (hint && order.includes(hint) ? hint : null) || left.find((x) => fol != null && nets.get(x)!.sum!.followers?.value === fol) || left[0] || hint;
+      if (!id) { cur = null; continue; }
+      cur = nets.get(id) || net(id, networkOf(id)?.name || id); at0 = Math.max(at0, order.indexOf(id) + 1);
+    }
+    if (!cur) continue;
+    if (ranking) {
+      if (p.title) rankTitle = p.title;
+      for (const r of postsOf(p.body)) {
+        // The same post is in the overall ranking with its full words and its interactions: the day, the time and the views tie them together.
+        const hit = overall.find((o) => !o.post.network && o.key === r.key && o.post.views != null && r.nums.includes(String(o.post.views)));
+        if (hit) { hit.post.network = cur.name; r.post.text = hit.post.text.length > r.post.text.length ? hit.post.text : r.post.text; r.post.views = hit.post.views; r.post.interactions = hit.post.interactions; }
+        if (!cur.top!.some((x) => x.when === r.post.when && x.text === r.post.text)) cur.top!.push({ ...r.post, network: cur.name });
+      }
+      continue;
+    }
+    const rows = p.body.map((l) => /^(.+?)\s+(\d+(?:\.\d+)?)%$/.exec(l)).filter(Boolean) as RegExpExecArray[];
+    if (rows.length >= 4) { cur.lists!.push({ title: p.title || "Audience", rows: rows.slice(0, 24).map((m) => [m[1].slice(0, 44), Number(m[2])] as [string, number]) }); continue; }
+    if (st.items.length && p.title) cur.groups!.push({ title: p.title, items: st.items.slice(0, 8) });
+  }
+  // 3. The four headline numbers of each network, in the shape the screens already draw.
+  for (const n of nets.values()) {
+    const s = n.sum!, back = (x?: Stat) => (x && x.pct != null && x.pct > -100 ? x.value / (1 + x.pct / 100) : null);
+    n.followers = s.followers?.value || 0; n.followersDelta = Math.round(n.followers - (back(s.followers) ?? n.followers));
+    n.reach = s.impressions?.value || 0; n.reachPrev = Math.round(back(s.impressions) ?? 0);
+    n.interactions = s.interactions?.value || 0; n.posts = s.posts?.value || 0;
+    n.top!.sort((a, b) => (b.views || 0) - (a.views || 0));
+  }
+  const list = [...nets.values()].sort((a, b) => b.reach - a.reach || b.followers - a.followers);
+  return { file, at, kind: "report", rows: pages.length, from: dayMs(range?.[1]), to: dayMs(range?.[2]), brands: { "": list }, totals, top: overall.map((o) => o.post).sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 30) };
+}
+
+/** Several files as one: a newer file wins for the networks it holds, and the others keep what only they have. */
+export function mergeSocial(files: SocialFile[]): SocialFile | null {
+  const sorted = files.slice().sort((a, b) => a.at - b.at);
+  if (!sorted.length) return null;
+  const last = sorted[sorted.length - 1], brands: Record<string, FileNetwork[]> = {};
+  for (const f of sorted) for (const [brand, list] of Object.entries(f.brands)) {
+    const have = (brands[brand] ||= []);
+    for (const n of list) { const i = have.findIndex((x) => x.id === n.id), one = { ...n, from: n.from || f.file }; if (i >= 0) have[i] = one; else have.push(one); }
+  }
+  for (const list of Object.values(brands)) list.sort((a, b) => b.reach - a.reach || b.followers - a.followers);
+  const report = sorted.filter((f) => f.kind === "report").pop();
+  const span = sorted.filter((f) => f.from != null && f.to != null);
+  return { ...last, ...(sorted.length > 1 ? { file: `${sorted.length} files` } : {}), rows: sorted.reduce((a, f) => a + f.rows, 0), brands, kind: report && sorted.length === 1 ? "report" : report?.kind,
+    from: span.length ? Math.min(...span.map((f) => f.from!)) : null, to: span.length ? Math.max(...span.map((f) => f.to!)) : null,
+    totals: sorted.length === 1 ? last.totals : undefined, top: report?.top,
+    files: sorted.map((f) => ({ name: f.file, at: f.at, networks: [...new Set(Object.values(f.brands).flat().map((n) => n.name))] })).reverse() };
+}

@@ -114,3 +114,47 @@ test("the copy of Claude Code inside the Claude desktop app is found, two folder
   fs.writeFileSync(path.join(deep, "claude"), "#!/bin/sh\n", { mode: 0o755 });
   assert.deepEqual(agents.lookFor("claude", agents.usualDirs(h, "darwin"), false), [path.join(deep, "claude")]);
 });
+
+test("Muse Code and Grok are found by whatever they leave behind: a command, a versioned command, a settings folder or an app", { skip: process.platform === "win32" }, async () => {
+  const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), "aid-seen-"));
+  const exe = (h: string, ...p: string[]) => { const f = path.join(h, ...p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, "#!/bin/sh\n", { mode: 0o755 }); return f; };
+  const look = (id: string, h: string, apps: string[] = []) => agents.whereIs(id, h, agents.usualDirs(h, "darwin").filter((d: string) => d.startsWith(h)), apps);
+  // Nothing on the computer: nothing is claimed.
+  const empty = mk();
+  assert.equal(await look("muse", empty), null);
+  assert.equal(await look("grok", empty), null);
+  // Muse Code set up by its installer: only a versioned command in ~/.local/bin.
+  const a = mk(), bin = exe(a, ".local", "bin", "muse-bin-1.4.2");
+  assert.deepEqual(await look("muse", a), { how: "command", where: bin });
+  // Muse Code whose command is nowhere the dashboard looks, but its settings are in ~/.config/muse.
+  const b = mk(); fs.mkdirSync(path.join(b, ".config", "muse"), { recursive: true });
+  assert.deepEqual(await look("muse", b), { how: "settings", where: path.join(b, ".config", "muse") });
+  const b2 = mk(); fs.mkdirSync(path.join(b2, ".local", "share", "muse"), { recursive: true });
+  assert.equal((await look("muse", b2))!.how, "settings");
+  // Grok: its own installer's command name, a command inside its hidden folder, and the app by name.
+  const c = mk(), pager = exe(c, ".local", "bin", "xai-grok-pager");
+  assert.deepEqual(await look("grok", c), { how: "command", where: pager });
+  const d = mk(), own = exe(d, ".grok", "bin", "grok");
+  assert.deepEqual(await look("grok", d), { how: "command", where: own });
+  const e = mk(), apps = path.join(e, "Applications"); fs.mkdirSync(path.join(apps, "Grok.app"), { recursive: true }); fs.mkdirSync(path.join(apps, "Muse Hub.app"), { recursive: true });
+  assert.deepEqual(await look("grok", e, [apps]), { how: "app", where: path.join(apps, "Grok.app") });
+  assert.equal(await look("muse", e, [apps]), null, "another app that only starts with the same word is not Muse Code");
+  // A command in a hidden folder nobody listed is still found: every ~/.name/bin is looked in.
+  const f = mk(), odd = exe(f, ".newtool", "bin", "muse");
+  assert.deepEqual(await look("muse", f), { how: "command", where: odd });
+});
+
+test("an AI the scan cannot see can be added by hand, and taken back", async () => {
+  const before = process.env.KEYSTONE_HOME, home = fs.mkdtempSync(path.join(os.tmpdir(), "aid-hand-"));
+  process.env.KEYSTONE_HOME = home;
+  try {
+    assert.throws(() => agents.addByHand("chatgpt"), /can't be added/);
+    agents.addByHand("muse");
+    assert.equal(fs.existsSync(path.join(home, "muse-added")), true);
+    const row = (await agents.listAgents()).find((x: any) => x.id === "muse");
+    assert.equal(row.installed, true);
+    assert.equal(row.byHand, true);
+    agents.addByHand("muse", false);
+    assert.equal(fs.existsSync(path.join(home, "muse-added")), false);
+  } finally { if (before == null) delete process.env.KEYSTONE_HOME; else process.env.KEYSTONE_HOME = before; }
+});

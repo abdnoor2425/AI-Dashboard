@@ -3,10 +3,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handle, activeWs } from "@/lib/api";
 import { dropSecrets, getSecrets, loadState, saveState, setSecrets } from "@/lib/server/store";
-import { GOOGLE_TOOLS, finishGoogle, googleAuthUrl, googleReady, realtime, sendMail, sentTo, signOutGoogle } from "@/lib/server/google";
+import { GOOGLE_TOOLS, dropGoogleAccount, finishGoogle, googleAuthUrl, googleReady, realtime, sendMail, sentTo, signOutGoogle } from "@/lib/server/google";
 import { keyProblem } from "@/lib/server/stripe";
 import { NEWS_EVERY, applyNotes, fallbackSum, fetchStories, keepNotes, notesPrompt } from "@/lib/server/news";
-import { findRoots, openMade, openPath, readPicture, scanMade } from "@/lib/server/made";
+import { findRoots, openCode, openMade, openPath, peekText, readPicture, scanMade, videoFile } from "@/lib/server/made";
 import * as room from "@/lib/server/room";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,7 +15,7 @@ import { clearGoogle, isSyncing, markGoogle, syncWorkspace } from "@/lib/server/
 import * as ai from "@/lib/server/ai";
 import { ensureFolder, readSocial, refreshSocial, saveUpload } from "@/lib/server/social-file";
 import { FILE_HELP } from "@/lib/social-file";
-import { connectAgent, disconnectAgent, listAgents, scanReport } from "@/lib/server/agents";
+import { addByHand, connectAgent, disconnectAgent, listAgents, scanReport } from "@/lib/server/agents";
 import { brainSummary, dropBrain } from "@/lib/server/brain";
 
 import { requireWorkOSLauncher } from "@/lib/workos/launcher-only";
@@ -127,6 +127,11 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
       const done = await finishGoogle(query.state, query.code, origin);
       const target = state.workspaces[done.wsId];
       const firstRun = state.onboarded === false || (state.onboarded == null && state.firstRun);
+      if (target && done.another) {
+        // A second Google account, added for its websites only. Nothing else about the sign-in changes.
+        await syncWorkspace(target, Date.now(), "google-analytics").catch(() => {});
+        return NextResponse.redirect(`${origin}/?connected=google-analytics#website`);
+      }
       if (target && done.tools.length) {
         // Every Google app the person allowed is connected in one go. Apps connected earlier keep working, and now use the newest sign-in.
         for (const c of target.connections) if (GOOGLE_TOOLS.includes(c.id) && c.status !== "off") c.account = done.email;
@@ -212,11 +217,35 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
 
   // --- AI made: files saved in the folders your AI apps worked in. Looked up on this computer only. ---
   if (a === "made" && b === "scan" && post) {
-    try { ws.made = scanMade(now); saveState(); return json({ ok: true, found: ws.made.items.length, folders: ws.made.roots.length }); }
+    // "Made for" reads the first request of each AI session, on this computer. The owner can switch that off, and then no session is opened.
+    try { ws.made = scanMade(now, undefined, ws.modules?.madeWhy === false ? false : undefined); saveState(); return json({ ok: true, found: ws.made.items.length, folders: ws.made.roots.length }); }
     catch (e: any) { return json({ error: "The folders could not be read: " + String(e?.message || e).slice(0, 160) }, 500); }
   }
+  if (a === "made" && b === "why" && post) {
+    ws.modules = { ...(ws.modules || {}), madeWhy: body.on !== false };
+    try { ws.made = scanMade(now, undefined, body.on === false ? false : undefined); } catch { if (body.on === false && ws.made?.items) { for (const x of ws.made.items) delete x.why; ws.made.why = false; } }
+    saveState();
+    return json({ ok: true, on: body.on !== false });
+  }
+  if (a === "made" && b === "peek" && !post) {
+    const text = peekText(ws.made, String(query.id || ""));
+    return text == null ? json({ error: "Nothing to show for this file." }, 404) : json({ text });
+  }
+  if (a === "made" && b === "video" && !post) {
+    const v = videoFile(ws.made, String(query.id || ""));
+    if (!v) return json({ error: "No such video" }, 404);
+    // A player asks for a video in pieces, so each piece is read from the file as it is asked for.
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get("range") || "");
+    let from = 0, to = v.size - 1;
+    if (m && (m[1] || m[2])) { if (m[1]) { from = Number(m[1]); if (m[2]) to = Math.min(to, Number(m[2])); } else from = Math.max(0, v.size - Number(m[2])); }
+    if (from > to || from >= v.size) return new NextResponse(null, { status: 416, headers: { "content-range": `bytes */${v.size}` } });
+    to = Math.min(to, from + 4 * 1024 * 1024 - 1);
+    const buf = Buffer.alloc(to - from + 1), fd = fs.openSync(v.path, "r");
+    try { fs.readSync(fd, buf, 0, buf.length, from); } finally { fs.closeSync(fd); }
+    return new NextResponse(new Uint8Array(buf), { status: 206, headers: { "content-type": v.type, "content-range": `bytes ${from}-${to}/${v.size}`, "accept-ranges": "bytes", "content-length": String(buf.length), "cache-control": "private, max-age=900", "x-content-type-options": "nosniff" } });
+  }
   if (a === "made" && b === "open" && post) {
-    try { return json(await openMade(ws.made, String(body.id || ""), String(body.how || "folder"))); }
+    try { return json(body.project ? await openCode(ws.made, String(body.project)) : await openMade(ws.made, String(body.id || ""), String(body.how || "folder"))); }
     catch (e: any) { return json({ error: String(e?.message || e).slice(0, 200) }, 400); }
   }
   if (a === "made" && b === "file" && !post) {
@@ -309,7 +338,7 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
   if (a === "ai" && b === "agents") {
     if (post) {
       if (typeof c !== "string" || !c) return json({ error: "Pick an AI app." }, 400);
-      try { if (body.action === "disconnect") await disconnectAgent(c); else await connectAgent(c); }
+      try { if (body.action === "add") { addByHand(c); await connectAgent(c); } else if (body.action === "forget") addByHand(c, false); else if (body.action === "disconnect") await disconnectAgent(c); else await connectAgent(c); }
       catch (e: any) { return json({ error: String(e?.message || e).slice(0, 240) }, 400); }
     }
     const [agents, st] = await Promise.all([listAgents(), ai.status(ws.ai?.provider)]);
@@ -377,6 +406,14 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
       const cn = ws.connections.find((x: any) => x.id === b);
       if (!cn) return json({ error: "No such connection" }, 404);
       if (cn.auth === "soon") return json({ error: `${cn.name} is not available in this version yet.` }, 400);
+      if (body.action === "forget-account" && b === "google-analytics" && typeof body.email === "string") {
+        // Takes back a Google account that was added for its websites. The first account is not touched.
+        dropGoogleAccount(ws.id, body.email);
+        ws.sites = ws.sites.filter((s: any) => s.googleAccount !== body.email);
+        ws.gaAccounts = (ws.gaAccounts || []).filter((e: string) => e !== body.email);
+        saveState();
+        return json({ ok: true });
+      }
       if (body.action === "disconnect") {
         if (GOOGLE_TOOLS.includes(b)) {
           markGoogle(ws, b, "off"); clearGoogle(ws, b);
@@ -391,7 +428,8 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
         if (body.send === true) { ws.modules.mailSend = true; saveState(); }
         // The first Google app connects all of them at once. After that, each one connects on its own, so an app you turned off stays off.
         const first = !ws.connections.some((x: any) => GOOGLE_TOOLS.includes(x.id) && x.status === "connected");
-        const to = googleAuthUrl(ws.id, origin, b, ws.modules?.mailSend === true, first ? GOOGLE_TOOLS : []);
+        const another = body.another === true && b === "google-analytics" && !first;
+        const to = googleAuthUrl(ws.id, origin, b, ws.modules?.mailSend === true, first ? GOOGLE_TOOLS : [], another);
         return json(to ? { redirect: to } : { needs: "Google sign-in is not switched on in this copy of the dashboard yet." });
       }
       if (!body.token) return json({ needs: b === "stripe" ? "Paste your Stripe read-only key first." : `Paste your ${cn.name} token first.` });
