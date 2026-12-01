@@ -214,6 +214,8 @@ export const CLUES: Record<string, Clue> = {
   codex: { bins: ["codex"], paths: (h) => [process.env.CODEX_HOME || hj(h, ".codex")], app: appNamed("codex") },
   "claude-app": { bins: [], paths: (h) => [hj(h, "Library", "Application Support", "Claude"), hj(h, ".config", "Claude"), path.join(appData(), "Claude"), path.join(localAppData(), "AnthropicClaude")], app: appNamed("claude") },
   gemini: { bins: ["gemini"], paths: (h) => [hj(h, ".gemini")] },
+  // The Gemini desktop app (Google), not the command-line one. It has no command and keeps its chats in the Google account.
+  "gemini-app": { bins: [], paths: (h) => [path.join(localAppData(), "Google", "Gemini"), path.join(appData(), "gemini", "settings.json"), hj(h, "Library", "Application Support", "Gemini", "settings.json")], app: appNamed("gemini", "google gemini") },
   cursor: { bins: [], paths: (h) => [hj(h, ".cursor"), path.join(localAppData(), "Programs", "cursor")], app: appNamed("cursor") },
   // Grok Build (xAI): the command is `grok`; its own installer also leaves `xai-grok-pager` and keeps settings in ~/.grok.
   grok: { bins: ["grok", "xai-grok-pager", "grok-build"], starts: ["grok-", "xai-grok"], paths: (h) => [hj(h, ".grok"), hj(h, ".config", "grok"), hj(h, ".xai"), hj(h, "Library", "Application Support", "Grok"), hj(h, "Library", "Application Support", "xAI")], app: appNamed("grok", "grok build", "grok desktop", "xai grok") },
@@ -291,6 +293,8 @@ export const AGENTS: Agent[] = [
     connect: async () => jsonAdd(geminiFile(), "Gemini CLI"),
     disconnect: async () => jsonRemove(geminiFile()),
   },
+  // The Gemini app takes no outside tools, so nothing is written into it. Switched on, what is saved out of it shows in AI made.
+  { id: "gemini-app", name: "Gemini app", kind: "app", maker: "Google", answers: false, getUrl: "https://gemini.google.com/", installed: seen("gemini-app"), ...marked("gemini-app") },
   {
     id: "cursor", name: "Cursor", kind: "app", maker: "Anysphere", answers: false, getUrl: "https://cursor.com/downloads",
     installed: seen("cursor"),
@@ -319,6 +323,7 @@ function sub(a: Agent, installed: boolean, connected: boolean) {
   if (!installed) return `${a.maker === "Anysphere" ? "" : `By ${a.maker}. `}Not installed on this computer.`;
   if (a.id === "claude-app") return connected ? "Restart the Claude app, then ask about your dashboard in any chat." : "Ask about your dashboard in any Claude chat.";
   if (a.id === "cursor") return "Ask about your dashboard in Cursor's chat.";
+  if (a.id === "gemini-app") return "By Google. What you save from it shows in AI made.";
   if (a.id === "grok") return "By xAI. Answers in the dashboard and runs the Decision Room.";
   if (a.id === "hermes") return "By Nous Research. Answers in the dashboard and runs the Decision Room.";
   if (a.id === "muse") return "By Meta. Answers in the dashboard and runs the Decision Room.";

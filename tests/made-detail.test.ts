@@ -128,7 +128,7 @@ test("AI made: only what an AI handed over in its closing answer is listed, with
   assert.deepEqual(sessions.map((x) => [x.ai, x.turns!.length, x.ask]).sort(), [["Claude Code", 2, "Make the hero picture and a landing page for the Platewise launch"], ["Codex", 1, "Draw the autumn menu poster"]]);
   assert.equal(deliveredBy(old, now - 9 * 86400000, sessions, h), null, "a file that was there before the request was not made by it");
   assert.equal(deliveredBy(poster, now - 20 * min, sessions, h)!.s.ai, "Codex");
-  assert.deepEqual(namedPaths(sessions, now - 86400000, h), [poster]);
+  assert.deepEqual(namedPaths(sessions, now - 86400000, h).sort(), [poster, path.join(proj, "public", "hero.png")].sort(), "a full path anywhere, and a name given from the work folder");
 
   const made = scanMade(now, [{ dir: proj, ai: "Claude Code", at: now }], sessions);
   const by = (f: string) => made.items.find((x: any) => x.path === f);
@@ -146,4 +146,72 @@ test("AI made: only what an AI handed over in its closing answer is listed, with
   // Switched off: no request is read, and everything saved is listed as before.
   assert.equal(scanMade(now, [{ dir: proj, ai: "Claude Code", at: now }], false).mode, "all");
   fs.rmSync(h, { recursive: true, force: true });
+});
+
+test("a request sent through an app's wrapping is still read, a file named from the work folder counts, and the Gemini app's saved pictures show", async (t) => {
+  const { askOf, unwrap, geminiSaved, gaveOf } = await import("../lib/server/made.ts");
+  const { whereIs } = await import("../lib/server/agents.ts");
+  // The person's words sit inside an envelope when they were sent from a phone, a desktop app or another session.
+  const wake = '<wake reason="mention"><project id="p"><thread ts="t"><message from="claude" id="a">Earlier answer</message><message trigger="true" from="human" trust="principal" author="Dana" id="b">make the launch poster &amp; a one-page plan</message></thread></project></wake>';
+  assert.equal(unwrap(wake), "make the launch poster & a one-page plan");
+  assert.equal(askOf({ type: "user", message: { role: "user", content: wake } }), "make the launch poster & a one-page plan");
+  assert.equal(askOf({ type: "user", message: { role: "user", content: [{ type: "text", text: '<coordinator-relay><relay from="coordinator"><cited author="user">Draft the Fernway quote</cited><note>Please do this.</note></relay></coordinator-relay>' }] } }), "Draft the Fernway quote");
+  assert.equal(unwrap("<relay><note>Check the Northline numbers</note></relay>"), "Check the Northline numbers");
+  assert.equal(askOf({ type: "user", message: { role: "user", content: "<system-reminder>Keep the list current.</system-reminder> Now make it warmer" } }), "Now make it warmer");
+  for (const noise of ["<task-notification><status>done</status></task-notification>", "<system-reminder>Nothing to do.</system-reminder>", '<wake reason="external-event"><event source="github">{}</event></wake>'])
+    assert.equal(askOf({ type: "user", message: { role: "user", content: noise } }), "", "what an app says by itself is not a request");
+  assert.equal(unwrap("make a poster"), "make a poster");
+
+  // A closing answer names its files from the folder the AI worked in, as a link or in code marks, with either slash.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "aid-rel-")), dir = path.join(temp, "task");
+  fs.mkdirSync(path.join(dir, "renders"), { recursive: true }); fs.mkdirSync(path.join(dir, "out"));
+  const now = Date.now(), poster = path.join(dir, "renders", "poster.png"), plan = path.join(dir, "out", "plan.md");
+  fs.writeFileSync(poster, png(1200, 800)); fs.writeFileSync(plan, "# Plan\n\nOne page.");
+  const turn = { start: now - 5 * min, end: now + min, ask: "make the launch poster and a one-page plan", say: "Done. See [the poster](renders/poster.png) and `out\\plan.md`. Details at https://example.com/a.png and [docs](https://example.com/b.md); I also edited `lib/app.ts:12`.", steps: 4 };
+  const sessions = [{ ai: "Claude Code", dir, start: turn.start, end: turn.end, ask: turn.ask, turns: [turn] }];
+  const named = namedPaths(sessions, now - 14 * 86400000);
+  assert.deepEqual(named.sort(), [path.join(dir, "lib", "app.ts"), plan, poster].sort(), "web links are not files, and a line number is not part of the name");
+  assert.equal(deliveredBy(poster, now, sessions)?.t, turn);
+  // The folder itself is not a project the scan lists (a temp folder), yet what the AI handed over from it is shown.
+  const made = scanMade(now, [], sessions);
+  assert.deepEqual(made.items.map((i: any) => [i.file, i.ai, i.why]).sort(), [["plan.md", "Claude Code", "make the launch poster and a one-page plan"], ["poster.png", "Claude Code", "make the launch poster and a one-page plan"]]);
+
+  // A file handed over with a tool made for sending files counts too, even when the closing words do not name it.
+  const film = path.join(dir, "renders", "teaser.mp4"), frame = path.join(dir, "renders", "frame-0001.png"); fs.writeFileSync(film, Buffer.alloc(20000, 1)); fs.writeFileSync(frame, png(800, 450));
+  const record = path.join(temp, "session.jsonl"), at = (ms: number) => new Date(now + ms).toISOString();
+  fs.writeFileSync(record, [
+    { type: "user", cwd: dir, timestamp: at(-4 * min), message: { role: "user", content: "render the teaser" } },
+    { type: "assistant", timestamp: at(-3 * min), message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", input: { command: "render" } }] } },
+    { type: "user", timestamp: at(-3 * min), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } },
+    { type: "assistant", timestamp: at(-2 * min), message: { role: "assistant", content: [{ type: "tool_use", name: "SendUserFile", input: { files: ["renders/teaser.mp4"] } }, { type: "tool_use", name: "mcp__chat__post_message", input: { text: "Here", attached_outputs: [{ kind: "link", ref: "https://example.com/x.png" }] } }] } },
+    { type: "assistant", timestamp: at(-1 * min), message: { role: "assistant", content: [{ type: "text", text: "The teaser is sent." }] } },
+  ].map((o) => JSON.stringify(o)).join("\n"));
+  const read = readTurns(record);
+  assert.deepEqual(read.turns.map((x) => [x.ask, x.steps, x.gave]), [["render the teaser", 3, ["renders/teaser.mp4"]]]);
+  assert.deepEqual(gaveOf({ message: { content: [{ type: "tool_use", name: "Write", input: { file_path: "notes.md" } }] } }), [], "writing a file is not handing it over");
+  const sent = [{ ai: "Claude Code", dir, start: now - 4 * min, end: now, ask: "render the teaser", turns: read.turns }];
+  assert.deepEqual(scanMade(now, [], sent).items.map((i: any) => [i.file, i.why]), [["teaser.mp4", "render the teaser"]], "the frame beside it stays a working file");
+
+  // A very long session is read to its end, past long lines of command output, so a late request is not missed.
+  const big = path.join(temp, "long.jsonl"), pad = JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "x".repeat(500000) }] } });
+  fs.writeFileSync(big, [JSON.stringify({ type: "user", cwd: dir, timestamp: at(-9 * min), message: { role: "user", content: "first ask" } }), pad, pad, pad,
+    JSON.stringify({ type: "user", timestamp: at(-2 * min), message: { role: "user", content: "late ask é" } }), JSON.stringify({ type: "assistant", timestamp: at(-min), message: { role: "assistant", content: [{ type: "text", text: "Late answer names `renders/teaser.mp4`." }] } })].join("\n"));
+  assert.deepEqual(readTurns(big, 1024 * 1024).turns.map((x) => [x.ask, /teaser/.test(x.say)]), [["first ask", false], ["late ask é", true]]);
+  assert.deepEqual(readTurns(big, 1024 * 1024, 1024 * 1024).turns.map((x) => x.ask), ["first ask"], "and it stops at its limit");
+
+  // The Gemini app keeps nothing readable here: its pictures are known by the name it saves them under.
+  const h = path.join(temp, "home"); fs.mkdirSync(path.join(h, "Downloads"), { recursive: true });
+  fs.writeFileSync(path.join(h, "Downloads", "Gemini_Generated_Image_k2x9ab.png"), png(1024, 1024)); fs.writeFileSync(path.join(h, "Downloads", "holiday.png"), png(1024, 1024));
+  assert.deepEqual(geminiSaved(now - 86400000, h).map((f) => [path.basename(f.path), f.type]), [["Gemini_Generated_Image_k2x9ab.png", "image"]]);
+  assert.deepEqual(geminiSaved(now + 86400000, h), []);
+  // The app is found by its name among the installed apps, and the command-line Gemini is a different thing.
+  // On Windows the app's folders are looked up from the computer's own settings, so the test points those at its pretend home.
+  const kept = [process.env.LOCALAPPDATA, process.env.APPDATA]; process.env.LOCALAPPDATA = path.join(h, "AppData", "Local"); process.env.APPDATA = path.join(h, "AppData", "Roaming");
+  t.after(() => { for (const [k, v] of [["LOCALAPPDATA", kept[0]], ["APPDATA", kept[1]]] as [string, string | undefined][]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  assert.equal((await whereIs("gemini-app", h, [], [path.join(temp, "apps")])), null);
+  fs.mkdirSync(path.join(temp, "apps", "Gemini.app"), { recursive: true });
+  assert.equal((await whereIs("gemini-app", h, [], [path.join(temp, "apps")]))?.how, "app");
+  fs.mkdirSync(path.join(h, ".gemini"));
+  assert.equal((await whereIs("gemini", h, [], []))?.how, "settings");
+  fs.rmSync(temp, { recursive: true, force: true });
 });
