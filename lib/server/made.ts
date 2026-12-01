@@ -137,6 +137,8 @@ export function sharedPlace(dir: string, h = home()) {
 /** Folders that are too broad to be one project, or that are not the owner's work. */
 function tooWide(dir: string) {
   const d = path.resolve(dir), h = path.resolve(home());
+  // The Claude desktop app gives each task a workspace inside its own settings folder. That is where its work is.
+  if (/[\\/]Claude[\\/]scratch-workspaces[\\/]/i.test(d + path.sep)) return false;
   if (d === h || d === path.parse(d).root || path.dirname(d) === path.parse(d).root) return true;
   const rel = path.relative(h, d).split(path.sep)[0].toLowerCase();
   if (!path.relative(h, d).includes(path.sep) && ["desktop", "documents", "downloads", "pictures", "videos", "movies", "music", "onedrive", "library", "appdata"].includes(rel)) return true;
@@ -160,9 +162,22 @@ export type Session = { ai: string; dir: string; start: number; end: number; ask
 const tidy = (t: string) => t.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\s+/g, " ").trim();
 /** True for text an app adds by itself around a request: settings, reminders, command wrappers. */
 const machine = (t: string) => /^\s*[<\[{]|^(caveat:|you are |system:|this session is being continued|# ?(agents|claude|context)\b)/i.test(t);
+const plain = (t: string) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
+/** The person's own words out of the wrapping an app puts around them. A request sent from a phone, a desktop app or another session
+ *  arrives inside an envelope; a reminder the app adds by itself is cut away. Text with no wrapping comes back as it was. */
+export function unwrap(t: string): string {
+  if (!/^\s*</.test(t)) return t;
+  const msgs = [...t.matchAll(/<message\b([^>]*)>([\s\S]*?)<\/message>/g)].filter((m) => !/\bfrom="/.test(m[1]) || /\bfrom="(human|user)"/.test(m[1]));
+  const asked = msgs.filter((m) => /\btrigger="true"/.test(m[1]));
+  let own = (asked.length ? asked : msgs).map((m) => m[2]);
+  if (!own.length) own = [...t.matchAll(/<cited\b[^>]*\bauthor="user"[^>]*>([\s\S]*?)<\/cited>/g)].map((m) => m[1]);
+  if (!own.length) own = [...t.matchAll(/<note>([\s\S]*?)<\/note>/g)].map((m) => m[1]);
+  if (own.length) return plain(own.join(" ")).trim();
+  return t.replace(/<(system-reminder|task-notification|system-note)\b[\s\S]*?<\/\1>/g, " ").trim();
+}
 function textOf(c: any): string {
-  if (typeof c === "string") return c;
-  if (Array.isArray(c)) return c.map((x) => (typeof x === "string" ? x : x && typeof x.text === "string" && (!x.type || /text/.test(x.type)) ? x.text : "")).filter((t) => t && !machine(t)).join(" ");
+  if (typeof c === "string") return unwrap(c);
+  if (Array.isArray(c)) return c.map((x) => (typeof x === "string" ? x : x && typeof x.text === "string" && (!x.type || /text/.test(x.type)) ? x.text : "")).map(unwrap).filter((t) => t && !machine(t)).join(" ");
   return c && typeof c.text === "string" ? c.text : "";
 }
 /** The person's own words in one line of a session record, whichever AI app wrote it. Empty when the line is not a request. */
@@ -305,10 +320,29 @@ export function namedPaths(sessions: Session[], since: number, h = home()): stri
       let p = m[0].replace(/[.,;:]+$/, ""); if (p.startsWith("~")) p = path.join(h, p.slice(1));
       if (path.isAbsolute(p) && out.size < 2000) out.add(path.resolve(p));
     }
+    // A file named from the folder the AI was working in: a link target or a name in code marks.
+    if (s.dir) for (const m of t.say.matchAll(/\]\(<?([^)\s>]+)>?\)|`([^`\n]{3,240})`/g)) {
+      let p = (m[1] || m[2]).replace(/[#?].*$/, "").replace(/:\d+(?::\d+)?$/, "");
+      if (!/\.[A-Za-z0-9]{2,5}$/.test(p) || /^[a-z][a-z0-9+.-]*:\/\//i.test(p) || /^(~|[A-Za-z]:|[\\/])/.test(p) || /[*<>|"]/.test(p)) continue;
+      p = safe(() => decodeURIComponent(p), p);
+      if (out.size < 2000) out.add(path.resolve(s.dir, p.split(/[\\/]/).join(path.sep)));
+    }
   }
   return [...out];
 }
 
+/** What was saved out of the Gemini app. It keeps its chats in the Google account and nothing readable on this computer,
+ *  so its pictures and videos are known only by the name it gives them when they are saved. */
+export function geminiSaved(since: number, h = home()) {
+  const out: { path: string; type: string; at: number; born: number; size: number }[] = [];
+  for (const place of ["Downloads", "Desktop", "Pictures", "Documents", "Videos", "Movies"]) for (const d of ls(path.join(h, place))) {
+    if (!d.isFile() || !/^gemini[_ -]generated[_ -]/i.test(d.name)) continue;
+    const p = path.join(h, place, d.name), st = safe(() => fs.statSync(p), null as fs.Stats | null), type = typeOf(d.name);
+    if (!st || !st.size || st.mtimeMs < since || !type || type === "code") continue;
+    out.push({ path: p, type, at: Math.round(st.mtimeMs), born: Math.round(Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs)), size: st.size });
+  }
+  return out;
+}
 const TYPES: [string, RegExp][] = [
   ["image", /\.(png|jpe?g|webp|gif|svg|avif|bmp|heic|tiff?|psd)$/i], ["video", /\.(mp4|mov|webm|m4v|mkv|avi)$/i], ["audio", /\.(mp3|wav|m4a|aac|ogg|flac)$/i], ["site", /\.html?$/i],
   ["doc", /\.(md|mdx|pdf|docx?|pptx?|xlsx?|csv|txt|rtf|key|pages|numbers|odt|ods|odp|epub|tex)$/i], ["code", /\.(tsx?|jsx?|mjs|cjs|py|rb|go|rs|java|kt|swift|php|cs|css|scss|sql|sh|ps1|json|ya?ml|toml|vue|svelte|ipynb)$/i],
@@ -454,6 +488,12 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
     taken.add(file);
     const name = pretty(path.dirname(file));
     items.push({ id: idOf(file), title: nameOf(file, type, name), file: path.basename(file), type, ai: got.s.ai, project: name, path: file, rel: "", at: Math.min(Math.round(st.mtimeMs), now), born: Math.min(Math.round(Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs)), now), size: st.size, ...handed(got) });
+  }
+  for (const f of rootsIn ? [] : geminiSaved(since)) {
+    if (taken.has(f.path)) continue;
+    taken.add(f.path);
+    const name = pretty(path.dirname(f.path));
+    items.push({ id: idOf(f.path), title: nameOf(f.path, f.type, name), file: path.basename(f.path), type: f.type, ai: "Gemini app", project: name, path: f.path, rel: "", at: Math.min(f.at, now), born: Math.min(f.born, now), size: f.size, how: "own" });
   }
   for (const [dir, here] of places) {
     const name = path.resolve(dir) === path.resolve(home()) ? "Home folder" : pretty(dir);

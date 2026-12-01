@@ -429,7 +429,7 @@ export function brainFilePath(workspaceId: string, id: string, home = HOME) {
 export function aiFolders(workspaceId: string, home = HOME, now = Date.now(), found?: { dir: string; ai: string; at: number; own?: boolean }[]) {
   const indexes = load(workspaceId, home), by = new Map<string, { path: string; name: string; ai: string[]; at: number }>();
   for (const r of found || findRoots(now - 30 * 86400000)) {
-    if (r.own) continue;
+    if (r.own || /[\\/]scratch-workspaces[\\/]/i.test(r.dir + path.sep)) continue; // an app's own task workspace is not a project folder
     const o = by.get(normalize(r.dir)) || { path: r.dir, name: path.basename(r.dir), ai: [], at: 0 };
     if (!o.ai.includes(r.ai)) o.ai.push(r.ai); o.at = Math.max(o.at, r.at); by.set(normalize(r.dir), o);
   }
