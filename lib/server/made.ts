@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { DAY } from "../rand.ts";
 
 const win = process.platform === "win32", mac = process.platform === "darwin";
@@ -221,9 +222,10 @@ export function gaveOf(o: any): string[] {
   return out;
 }
 /** Every request of one session with the AI's closing answer to it. What the AI did in between is counted, not kept. */
-export function readTurns(file: string, max = 48 * 1024 * 1024): { dir: string; turns: Turn[] } {
+export function readTurns(file: string, max = 48 * 1024 * 1024, far = 640 * 1024 * 1024): { dir: string; turns: Turn[] } {
   const st = safe(() => fs.statSync(file), null as fs.Stats | null);
   const text = safe(() => { const fd = fs.openSync(file, "r"); try { const len = Math.min(max, st?.size || 0), b = Buffer.alloc(len), n = fs.readSync(fd, b, 0, len, 0); return b.subarray(0, n).toString("utf8"); } finally { fs.closeSync(fd); } }, "");
+  const long = (st?.size || 0) > max;
   const turns: Turn[] = []; let cur: Turn | null = null, last = 0;
   const look = (o: any) => {
     const t = Date.parse(o?.timestamp || o?.payload?.timestamp || o?.created_at || ""); if (Number.isFinite(t)) last = t;
@@ -239,10 +241,28 @@ export function readTurns(file: string, max = 48 * 1024 * 1024): { dir: string; 
   };
   const head = text.trimStart(), whole = head.startsWith("[") || (head.startsWith("{") && !/\}\s*\n\s*\{/.test(text.slice(0, 4000))) ? safe(() => JSON.parse(text), null as any) : null;
   if (whole) { const list = Array.isArray(whole) ? whole : whole.messages || whole.history || whole.turns || whole.items || [whole]; if (Array.isArray(list)) for (const o of list.slice(0, 20000)) look(o); }
-  else for (const line of text.split("\n")) {
-    // What a command printed back is never a request or an answer, and can be very long: it is passed over unread.
-    if (line.length < 2 || line.length > 400000 || (line.includes('"tool_use_id"') && !line.includes('"tool_use"'))) continue;
-    const o = safe(() => JSON.parse(line), null as any); if (o) look(o);
+  else {
+    const one = (line: string) => {
+      // What a command printed back is never a request or an answer, and can be very long: it is passed over unread.
+      if (line.length < 2 || line.length > 400000 || (line.includes('"tool_use_id"') && !line.includes('"tool_use"'))) return;
+      const o = safe(() => JSON.parse(line), null as any); if (o) look(o);
+    };
+    if (!long) for (const line of text.split("\n")) one(line);
+    // A long session is read to its end a piece at a time, so what was handed over late in it is not missed.
+    else safe(() => {
+      const fd = fs.openSync(file, "r"), buf = Buffer.alloc(4 * 1024 * 1024), dec = new StringDecoder("utf8");
+      try {
+        let rest = "", skip = false, pos = 0, n = 0;
+        while (pos < far && (n = fs.readSync(fd, buf, 0, Math.min(buf.length, far - pos), pos)) > 0) {
+          pos += n;
+          const parts = (rest + dec.write(buf.subarray(0, n))).split("\n"); rest = parts.pop() || "";
+          for (let i = 0; i < parts.length; i++) { if (skip && i === 0) { skip = false; continue; } one(parts[i]); }
+          if (rest.length > 400000) { rest = ""; skip = true; } // a line too long to matter: dropped up to its end
+        }
+        if (!skip) one(rest);
+      } finally { fs.closeSync(fd); }
+      return 0;
+    }, 0);
   }
   const born = st ? Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs) : 0, end = st?.mtimeMs || last;
   for (const t of turns) { if (!t.start) t.start = born; if (t.end < t.start) t.end = t.start; }
@@ -282,10 +302,10 @@ export function findSessions(since: number, h = home(), knownDirs: string[] = []
   walk(path.join(process.env.CODEX_HOME || path.join(h, ".codex"), "sessions"), "Codex", 0);
   for (const [ai, folder] of OTHER_AIS) if (ai !== "Codex") walk(path.join(h, folder), ai, 0);
   const fresh = files.map(([f, ai, dir]) => [f, ai, dir, mtime(f)] as [string, string, string, number]).filter((x) => x[3] >= since).sort((a, b) => b[3] - a[3]).slice(0, 1500);
-  let budget = 600 * 1024 * 1024; // the newest sessions are read first, and a very long history stops here
+  let budget = 1500 * 1024 * 1024; // the newest sessions are read first, and a very long history stops here
   for (const [file, ai, known, end] of fresh) {
     if (budget <= 0) break;
-    budget -= Math.min(48 * 1024 * 1024, safe(() => fs.statSync(file).size, 0));
+    budget -= Math.min(640 * 1024 * 1024, safe(() => fs.statSync(file).size, 0));
     // Gemini CLI keeps a session under a fingerprint of the project path, not the path itself.
     const mark = /[\\/]tmp[\\/]([0-9a-f]{64})[\\/]/.exec(file);
     const r = readTurns(file), dir = known || r.dir || (mark && print.get(mark[1])) || "";

@@ -192,6 +192,13 @@ test("a request sent through an app's wrapping is still read, a file named from 
   const sent = [{ ai: "Claude Code", dir, start: now - 4 * min, end: now, ask: "render the teaser", turns: read.turns }];
   assert.deepEqual(scanMade(now, [], sent).items.map((i: any) => [i.file, i.why]), [["teaser.mp4", "render the teaser"]], "the frame beside it stays a working file");
 
+  // A very long session is read to its end, past long lines of command output, so a late request is not missed.
+  const big = path.join(temp, "long.jsonl"), pad = JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "x".repeat(500000) }] } });
+  fs.writeFileSync(big, [JSON.stringify({ type: "user", cwd: dir, timestamp: at(-9 * min), message: { role: "user", content: "first ask" } }), pad, pad, pad,
+    JSON.stringify({ type: "user", timestamp: at(-2 * min), message: { role: "user", content: "late ask é" } }), JSON.stringify({ type: "assistant", timestamp: at(-min), message: { role: "assistant", content: [{ type: "text", text: "Late answer names `renders/teaser.mp4`." }] } })].join("\n"));
+  assert.deepEqual(readTurns(big, 1024 * 1024).turns.map((x) => [x.ask, /teaser/.test(x.say)]), [["first ask", false], ["late ask é", true]]);
+  assert.deepEqual(readTurns(big, 1024 * 1024, 1024 * 1024).turns.map((x) => x.ask), ["first ask"], "and it stops at its limit");
+
   // The Gemini app keeps nothing readable here: its pictures are known by the name it saves them under.
   const h = path.join(temp, "home"); fs.mkdirSync(path.join(h, "Downloads"), { recursive: true });
   fs.writeFileSync(path.join(h, "Downloads", "Gemini_Generated_Image_k2x9ab.png"), png(1024, 1024)); fs.writeFileSync(path.join(h, "Downloads", "holiday.png"), png(1024, 1024));
