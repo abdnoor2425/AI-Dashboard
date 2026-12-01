@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { handle } from "../lib/api.ts";
 import { makeState } from "../lib/sample.ts";
-import { cwdIn, factsOf, findSessions, lengthOf, otherRoots, scanMade, sharedPlace, sizeOfPicture, typeOf, videoFile } from "../lib/server/made.ts";
+import { cwdIn, deliveredBy, factsOf, findSessions, lengthOf, namedPaths, otherRoots, readTurns, scanMade, sharedPlace, sizeOfPicture, typeOf, videoFile } from "../lib/server/made.ts";
 
 const min = 60000;
 /** The first bytes of a PNG that say how wide and tall it is, padded to a real picture's size. */
@@ -52,7 +52,8 @@ test("AI made: an item knows its session, what else came from it, and shows its 
   const sessions = [{ ai: "Claude Code", dir: proj, start: now - 60 * min, end: now - 40 * min, ask: "Make the launch pictures and a jingle" }];
   const made = scanMade(now, [{ dir: proj, ai: "Codex", at: now }], sessions);
   const by = (f: string) => made.items.find((x: any) => x.path === f);
-  assert.equal(made.v, 2);
+  assert.equal(made.v, 3);
+  assert.equal(made.mode, "all", "sessions with no answers read list everything, as before");
   assert.deepEqual([by(hero).dims, by(card).rel, by(jingle).type, by(teaser).secs, by(old).words], ["1600 × 900", path.join("public", "social"), "audio", 31, 5]);
   assert.ok(by(hero).sid && by(hero).sid === by(card).sid && by(hero).sid === by(jingle).sid, "files of one session share its mark");
   assert.deepEqual([by(hero).how, by(hero).ai, by(old).sid, by(old).ai], ["live", "Claude Code", undefined, "Codex"]);
@@ -87,5 +88,62 @@ test("AI made: Gemini sessions, the Claude desktop app and the shared folders ar
   assert.ok(roots.some((r) => r.ai === "Claude desktop app" && r.dir === out && r.own));
   assert.equal(cwdIn('{"userSelectedFolders":["/Users/dana/work/fernway"]}'), "/Users/dana/work/fernway");
   assert.deepEqual([h, path.join(h, "Desktop"), path.join(h, "Documents"), path.join(h, "work"), path.join(h, "Desktop", "x")].map((d) => sharedPlace(d, h)), [true, true, true, false, false]);
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test("AI made: only what an AI handed over in its closing answer is listed, with the prompt and how it was made", () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), "aid-made-final-")), now = Date.now(), proj = path.join(h, "work", "platewise-launch");
+  fs.mkdirSync(path.join(proj, "public", "frames"), { recursive: true }); fs.writeFileSync(path.join(proj, "package.json"), "{}");
+  const put = (rel: string, body: string | Buffer, ago: number) => { const f = path.join(proj, rel); fs.writeFileSync(f, body); fs.utimesSync(f, new Date(now - ago), new Date(now - ago)); return f; };
+  const hero = put("public/hero.png", png(1600, 900), 50 * min), page = put("landing.html", "<h1>Dinner, planned</h1>", 48 * min);
+  put("public/frames/frame-01.png", png(800, 450), 52 * min); put("public/frames/frame-02.png", png(800, 450), 51 * min); put("scratch-notes.md", "thinking out loud", 51 * min);
+  const brief = put("launch-brief.md", "# Launch brief\nShip on Friday.", 5 * min), old = put("last-month.md", "An older file the AI only read", 9 * 86400000);
+  // A Claude Code session: two requests, the steps in between, and what a command printed back.
+  const line = (o: any) => JSON.stringify(o) + "\n", at = (ago: number) => new Date(now - ago).toISOString();
+  const cc = path.join(h, ".claude", "projects", "-work-platewise-launch"); fs.mkdirSync(cc, { recursive: true });
+  const file = path.join(cc, "one.jsonl");
+  fs.writeFileSync(file,
+    line({ type: "user", cwd: proj, timestamp: at(60 * min), message: { role: "user", content: "Make the hero picture and a landing page for the Platewise launch. Keep it calm." } })
+    + line({ type: "assistant", timestamp: at(59 * min), message: { role: "assistant", content: [{ type: "text", text: "I will draw some frames first." }, { type: "tool_use", name: "Write", input: { file_path: "public/frames/frame-01.png" } }, { type: "tool_use", name: "Bash", input: { command: "secret-step" } }] } })
+    + line({ type: "user", timestamp: at(58 * min), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "a long private printout" }] } })
+    + line({ type: "assistant", timestamp: at(47 * min), message: { role: "assistant", content: [{ type: "tool_use", name: "Write", input: { file_path: "landing.html" } }] } })
+    + line({ type: "assistant", timestamp: at(46 * min), message: { role: "assistant", content: [{ type: "text", text: "Done. The hero is at `public/hero.png` and the page is landing.html. I read last-month.md for the tone." }] } })
+    + line({ type: "user", timestamp: at(10 * min), message: { role: "user", content: "Write the launch brief for Friday" } })
+    + line({ type: "assistant", timestamp: at(4 * min), message: { role: "assistant", content: [{ type: "text", text: "The brief is in launch-brief.md." }] } }));
+  fs.utimesSync(file, new Date(now - 4 * min), new Date(now - 4 * min));
+  const r = readTurns(file);
+  assert.deepEqual(r.turns.map((t) => [t.ask.slice(0, 20), t.steps, /hero\.png/.test(t.say)]), [["Make the hero pictur", 3, true], ["Write the launch bri", 0, false]]);
+  assert.ok(!JSON.stringify(r).includes("private") && !JSON.stringify(r).includes("secret-step") && !JSON.stringify(r).includes("draw some frames"), "only the request and the closing answer are kept");
+  // Codex writes the same things another way, and names a file on the Desktop by its full path.
+  fs.mkdirSync(path.join(h, "Desktop")); const poster = path.join(h, "Desktop", "autumn-poster.png"); fs.writeFileSync(poster, png(1080, 1350)); fs.utimesSync(poster, new Date(now - 20 * min), new Date(now - 20 * min));
+  const cx = path.join(h, ".codex", "sessions", "2026", "12"); fs.mkdirSync(cx, { recursive: true });
+  fs.writeFileSync(path.join(cx, "r.jsonl"), line({ timestamp: at(30 * min), type: "session_meta", payload: { cwd: path.join(h, "work", "fernway") } })
+    + line({ timestamp: at(30 * min), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Draw the autumn menu poster" }] } })
+    + line({ timestamp: at(30 * min), type: "event_msg", payload: { type: "user_message", message: "Draw the autumn menu poster" } })
+    + line({ timestamp: at(25 * min), type: "response_item", payload: { type: "function_call", name: "shell", arguments: "{}" } })
+    + line({ timestamp: at(19 * min), type: "event_msg", payload: { type: "agent_message", message: "Saved the poster to " + poster + " for you." } }));
+  const before = process.env.CODEX_HOME; delete process.env.CODEX_HOME;
+  const sessions = findSessions(now - 86400000, h);
+  if (before) process.env.CODEX_HOME = before;
+  assert.deepEqual(sessions.map((x) => [x.ai, x.turns!.length, x.ask]).sort(), [["Claude Code", 2, "Make the hero picture and a landing page for the Platewise launch"], ["Codex", 1, "Draw the autumn menu poster"]]);
+  assert.equal(deliveredBy(old, now - 9 * 86400000, sessions, h), null, "a file that was there before the request was not made by it");
+  assert.equal(deliveredBy(poster, now - 20 * min, sessions, h)!.s.ai, "Codex");
+  assert.deepEqual(namedPaths(sessions, now - 86400000, h), [poster]);
+
+  const made = scanMade(now, [{ dir: proj, ai: "Claude Code", at: now }], sessions);
+  const by = (f: string) => made.items.find((x: any) => x.path === f);
+  assert.equal(made.mode, "final");
+  assert.deepEqual(made.items.map((x: any) => x.file).sort(), ["autumn-poster.png", "hero.png", "landing.html", "launch-brief.md"], "frames, notes and files it only read are left out; the poster on the Desktop is in");
+  assert.equal(made.working, 4);
+  assert.deepEqual([by(hero).why, by(hero).prompt, by(hero).steps, by(hero).how], ["Make the hero picture and a landing page for the Platewise launch", "Make the hero picture and a landing page for the Platewise launch. Keep it calm.", 3, "named"]);
+  assert.match(by(hero).said, /^Done\. The hero is at/);
+  assert.ok(by(hero).sid === by(page).sid && by(hero).sid !== by(brief).sid, "outputs of one prompt go together");
+  const state = makeState(now), ws: any = state.workspaces[state.active]; ws.made = made;
+  const view = handle(state, { method: "GET", path: "/api/ui", query: {}, now } as any).data.made;
+  const v = view.shown.find((x: any) => x.path === hero);
+  assert.deepEqual([view.mode, view.working, view.total, v.took, v.steps], ["final", 4, 4, "14 minutes", 3]);
+  assert.ok(v.asked && v.prompt.endsWith("Keep it calm."));
+  // Switched off: no request is read, and everything saved is listed as before.
+  assert.equal(scanMade(now, [{ dir: proj, ai: "Claude Code", at: now }], false).mode, "all");
   fs.rmSync(h, { recursive: true, force: true });
 });

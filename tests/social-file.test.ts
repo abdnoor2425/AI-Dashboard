@@ -181,3 +181,41 @@ test("every file in the folder counts: one file per network adds up, and a newer
     assert.deepEqual(ws.socialFile.brands[""].map((n: any) => n.id).sort(), ["instagram", "tiktok"]);
   });
 });
+
+test("a report's posts carry their own link and picture, and a post can be played where the network allows it", async () => {
+  const { embedOf } = await import("../lib/social-file.ts");
+  const { pngOf, rowsOf, trimWhite, readPostPic, picFolder } = await import("../lib/server/social-file.ts");
+  // Each ranking page gives, row by row, what sits beside the words: the "Go" link and the picture.
+  const extras: any[] = []; extras[5] = [{ url: "https://www.instagram.com/reel/Cx1_trayAAA/", pic: "a".repeat(20) }, { url: "https://www.instagram.com/p/Cx2_planBBB/" }, { url: "https://www.youtube.com/watch?v=kn1feSk1lls" }];
+  extras[8] = [{ url: "https://www.instagram.com/reel/Cx1_trayAAA/" }, { pic: "b".repeat(20) }]; extras[11] = [{ pic: "c".repeat(20) }];
+  const f = socialFromReport(reportPages(), "platewise.pdf", 5, extras), nets = f.brands[""];
+  const ig = nets.find((n) => n.id === "instagram")!, yt = nets.find((n) => n.id === "youtube")!;
+  assert.deepEqual(ig.top!.map((p) => [p.url, p.pic]), [["https://www.instagram.com/reel/Cx1_trayAAA/", "a".repeat(20)], ["https://www.instagram.com/p/Cx2_planBBB/", "b".repeat(20)]], "the overall page and the network page fill each other in");
+  assert.deepEqual([yt.top![0].url, yt.top![0].pic], ["https://www.youtube.com/watch?v=kn1feSk1lls", "c".repeat(20)]);
+  assert.ok(f.top!.every((p) => p.url) && f.top!.filter((p) => p.pic).length === 3);
+  assert.equal(socialFromReport(reportPages(), "platewise.pdf", 5).top![0].url, undefined, "a report read without them still gives every number");
+  // Rows are matched by how far down the page they sit, whatever order the parts were drawn in.
+  assert.deepEqual(rowsOf([117, 410, 351], [{ y: 344, url: "https://b/" }, { y: 402, url: "https://a/" }], [{ y: 386, h: 42, pic: "p1" }, { y: 93, h: 42, pic: "p3" }]),
+    [{ url: "https://a/", pic: "p1" }, { url: "https://b/" }, { pic: "p3" }]);
+  // Where a post can play.
+  assert.deepEqual(embedOf("https://www.youtube.com/watch?v=kn1feSk1lls"), { src: "https://www.youtube.com/embed/kn1feSk1lls", shape: "wide" });
+  assert.deepEqual(embedOf("https://www.youtube.com/shorts/kn1feSk1lls"), { src: "https://www.youtube.com/embed/kn1feSk1lls", shape: "tall" });
+  assert.deepEqual(embedOf("https://www.tiktok.com/@platewise/video/7300000000000000001?is_from_webapp=1&sender_device=pc"), { src: "https://www.tiktok.com/embed/v2/7300000000000000001", shape: "tall" });
+  assert.deepEqual(embedOf("https://www.instagram.com/reel/Cx1_trayAAA/"), { src: "https://www.instagram.com/reel/Cx1_trayAAA/embed", shape: "tall" });
+  assert.deepEqual(embedOf("https://www.linkedin.com/feed/update/urn:li:share:7300000000000000002"), { src: "https://www.linkedin.com/embed/feed/update/urn:li:share:7300000000000000002", shape: "card" });
+  assert.deepEqual(embedOf("https://www.pinterest.com/pin/1234567890123/"), { src: "https://assets.pinterest.com/ext/embed.html?id=1234567890123", shape: "tall" });
+  assert.match(embedOf("https://www.facebook.com/1000_2000")!.src, /^https:\/\/www\.facebook\.com\/plugins\/post\.php\?href=https%3A%2F%2Fwww\.facebook\.com%2F1000_2000&/);
+  for (const bad of ["http://www.youtube.com/watch?v=kn1feSk1lls", "https://example.com/video/123456789", "https://www.tiktok.com/@platewise", "javascript:alert(1)", "not a link"]) assert.equal(embedOf(bad), null, bad);
+  // The picture: white bars at the sides are cut, and what is saved is a real PNG that only its own name opens.
+  const w = 40, h = 30, px = new Uint8Array(w * h * 3).fill(255);
+  for (let y = 0; y < h; y++) for (let x = 8; x < 32; x++) px.set([200, 90, 40], (y * w + x) * 3);
+  const cut = trimWhite(px, w, h), png = pngOf(cut.data, cut.w, cut.h)!;
+  assert.deepEqual([cut.w, cut.h, png.readUInt32BE(16), png.readUInt32BE(20), png.toString("latin1", 1, 4)], [24, 30, 24, 30, "PNG"]);
+  assert.equal(pngOf(new Uint8Array(5), 2, 2), null);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "aid-pics-")), id = "0123456789abcdef0123";
+  fs.mkdirSync(picFolder("home", home), { recursive: true }); fs.writeFileSync(path.join(picFolder("home", home), id + ".png"), png);
+  assert.ok(readPostPic("home", id, home)!.equals(png));
+  assert.equal(readPostPic("home", "../" + id, home), null);
+  assert.equal(readPostPic("home", "f".repeat(20), home), null);
+  fs.rmSync(home, { recursive: true, force: true });
+});

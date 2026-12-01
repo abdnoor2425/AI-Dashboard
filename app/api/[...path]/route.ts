@@ -13,7 +13,7 @@ import path from "node:path";
 import { linearAlert, linearComment, linearTasksFor } from "@/lib/server/linear";
 import { clearGoogle, isSyncing, markGoogle, syncWorkspace } from "@/lib/server/sync";
 import * as ai from "@/lib/server/ai";
-import { ensureFolder, readSocial, refreshSocial, saveUpload } from "@/lib/server/social-file";
+import { ensureFolder, readPostPic, readSocial, refreshSocial, saveUpload } from "@/lib/server/social-file";
 import { FILE_HELP } from "@/lib/social-file";
 import { addByHand, connectAgent, disconnectAgent, listAgents, scanReport } from "@/lib/server/agents";
 import { brainSummary, dropBrain } from "@/lib/server/brain";
@@ -97,6 +97,12 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
 
   // --- Metricool by file: a newer file in the Metricool folder (put there by the person or by their AI) is picked up on the next look ---
   if (!post && ["social", "overview", "ui", "bootstrap", "connections", "metrics"].includes(a) && (await refreshSocial(ws))) saveState();
+  // A post's own picture, cut from the report the owner saved. Nothing is fetched from a network for it.
+  if (a === "social" && b === "pic" && !post) {
+    const pic = readPostPic(ws.id, String(query.id || ""));
+    if (!pic) return json({ error: "No such picture" }, 404);
+    return new NextResponse(new Uint8Array(pic), { headers: { "content-type": "image/png", "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
+  }
   if (a === "social" && b === "file") {
     if (ws.sample) return json({ error: "Start your own workspace first." }, 400);
     const cn = ws.connections.find((x: any) => x.id === "metricool");
@@ -141,7 +147,7 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
       }
       if (target && done.tool === "account") {
         // First-run sign-in: remember who this is, then move on to connecting the rest of the tools.
-        state.firstRun = { ...(state.firstRun || {}), step: "connect", email: done.email, name: done.name, picture: done.picture };
+        state.firstRun = { ...(state.firstRun || {}), step: "ai", email: done.email, name: done.name, picture: done.picture };
         target.setup = { ...(target.setup || {}), about: { ...(target.setup?.about || {}), name: done.name || target.setup?.about?.name, email: done.email } };
         saveState();
         return NextResponse.redirect(`${origin}/`);

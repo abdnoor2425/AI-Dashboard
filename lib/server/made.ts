@@ -1,8 +1,9 @@
 // AI made: what was saved, in the last 14 days, inside the project folders your AI apps worked in on this computer.
 // The folder list comes from each app's own record of where it was opened: Claude Code, Codex, Gemini CLI, Cursor, the Claude desktop app,
 // Grok, Hermes and Muse Code.
-// From those records the dashboard takes the folder path and, unless the owner switched it off, the first request of each session,
-// so every file can say what it was made for. The rest of a conversation is never read, and nothing leaves this computer.
+// From those records the dashboard takes the folder path and, unless the owner switched it off, each request and the AI's closing answer to it.
+// A file is listed only when the AI named it in that closing answer: that is what was handed over, not what was made along the way.
+// The steps in between are counted, never kept, and nothing leaves this computer.
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -153,10 +154,12 @@ export function findRoots(since: number): Root[] {
 
 /* ---------- What a file was made for: the first request of the AI session that was open in its folder at the time ---------- */
 
-export type Session = { ai: string; dir: string; start: number; end: number; ask: string };
+/** One request and what came back: when it was asked, when the AI finished, its closing words, and how many steps it took. */
+export type Turn = { start: number; end: number; ask: string; say: string; steps: number };
+export type Session = { ai: string; dir: string; start: number; end: number; ask: string; turns?: Turn[] };
 const tidy = (t: string) => t.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\s+/g, " ").trim();
 /** True for text an app adds by itself around a request: settings, reminders, command wrappers. */
-const machine = (t: string) => /^\s*[<\[{]|^(caveat:|you are |system:|# ?(agents|claude|context)\b)/i.test(t);
+const machine = (t: string) => /^\s*[<\[{]|^(caveat:|you are |system:|this session is being continued|# ?(agents|claude|context)\b)/i.test(t);
 function textOf(c: any): string {
   if (typeof c === "string") return c;
   if (Array.isArray(c)) return c.map((x) => (typeof x === "string" ? x : x && typeof x.text === "string" && (!x.type || /text/.test(x.type)) ? x.text : "")).filter((t) => t && !machine(t)).join(" ");
@@ -171,6 +174,54 @@ export function askOf(o: any): string {
   const t = tidy(textOf(m.content ?? m.message ?? m.text ?? m.prompt ?? m.input ?? ""));
   return t && !machine(t) ? t : "";
 }
+/** The AI's own words in one line of a session record. File names inside code marks are kept, since that is where an AI names what it made. */
+export function sayOf(o: any): string {
+  if (!o || typeof o !== "object" || o.isSidechain) return "";
+  const m = o.message && typeof o.message === "object" ? o.message : o.payload && typeof o.payload === "object" ? o.payload : o;
+  if (m.type === "agent_message" && typeof m.message === "string") return m.message.replace(/\s+/g, " ").trim();
+  const role = m.role || o.role || (/^(assistant|gemini|model)$/.test(String(o.type)) || /^(assistant|gemini|model)$/.test(String(m.type)) ? "assistant" : "");
+  if (role !== "assistant" && role !== "model") return "";
+  const c = m.content ?? m.text ?? "";
+  const t = typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => (typeof x === "string" ? x : x && typeof x.text === "string" && (!x.type || /text/.test(x.type)) ? x.text : "")).filter(Boolean).join(" ") : "";
+  return t.replace(/\s+/g, " ").trim();
+}
+/** How many things the AI did in one line of a session record: commands run, files written. Only counted. */
+function stepsOf(o: any): number {
+  const m = o?.message && typeof o.message === "object" ? o.message : o?.payload && typeof o.payload === "object" ? o.payload : o;
+  if (!m || typeof m !== "object") return 0;
+  if (Array.isArray(m.content)) { const n = m.content.filter((x: any) => x && x.type === "tool_use").length; if (n) return n; }
+  if (Array.isArray(m.toolCalls)) return m.toolCalls.length;
+  return /^(function_call|local_shell_call|custom_tool_call|tool_call)$/.test(String(m.type)) ? 1 : 0;
+}
+/** Every request of one session with the AI's closing answer to it. What the AI did in between is counted, not kept. */
+export function readTurns(file: string, max = 48 * 1024 * 1024): { dir: string; turns: Turn[] } {
+  const st = safe(() => fs.statSync(file), null as fs.Stats | null);
+  const text = safe(() => { const fd = fs.openSync(file, "r"); try { const len = Math.min(max, st?.size || 0), b = Buffer.alloc(len), n = fs.readSync(fd, b, 0, len, 0); return b.subarray(0, n).toString("utf8"); } finally { fs.closeSync(fd); } }, "");
+  const turns: Turn[] = []; let cur: Turn | null = null, last = 0;
+  const look = (o: any) => {
+    const t = Date.parse(o?.timestamp || o?.payload?.timestamp || o?.created_at || ""); if (Number.isFinite(t)) last = t;
+    const ask = askOf(o);
+    if (ask) {
+      if (cur && cur.ask === ask.slice(0, 1200) && !cur.say && !cur.steps) return; // the same request, written twice by the app
+      cur = { start: last, end: last, ask: ask.slice(0, 1200), say: "", steps: 0 }; turns.push(cur); return;
+    }
+    if (!cur) return;
+    const say = sayOf(o); if (say) cur.say = say.slice(0, 4000);
+    cur.steps += stepsOf(o); if (last > cur.end) cur.end = last;
+  };
+  const head = text.trimStart(), whole = head.startsWith("[") || (head.startsWith("{") && !/\}\s*\n\s*\{/.test(text.slice(0, 4000))) ? safe(() => JSON.parse(text), null as any) : null;
+  if (whole) { const list = Array.isArray(whole) ? whole : whole.messages || whole.history || whole.turns || whole.items || [whole]; if (Array.isArray(list)) for (const o of list.slice(0, 20000)) look(o); }
+  else for (const line of text.split("\n")) {
+    // What a command printed back is never a request or an answer, and can be very long: it is passed over unread.
+    if (line.length < 2 || line.length > 400000 || line.includes('"tool_use_id"')) continue;
+    const o = safe(() => JSON.parse(line), null as any); if (o) look(o);
+  }
+  const born = st ? Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs) : 0, end = st?.mtimeMs || last;
+  for (const t of turns) { if (!t.start) t.start = born; if (t.end < t.start) t.end = t.start; }
+  if (turns.length) turns[turns.length - 1].end = Math.max(turns[turns.length - 1].end, end);
+  return { dir: cwdIn(text.slice(0, 400000)), turns };
+}
+const firstLine = (ask: string) => { const one = ask.split(/(?<=[.!?])\s/)[0] || ask; return (one.length > 150 ? one.slice(0, 148).replace(/\s+\S*$/, "") + "…" : one).replace(/[.\s]+$/, ""); };
 /** One session record: when it began and the first thing the person asked. Only the start of the file is looked at. */
 export function readSession(file: string, max = 1024 * 1024): { start: number; ask: string; dir: string } {
   const text = safe(() => { const fd = fs.openSync(file, "r"); try { const b = Buffer.alloc(max), n = fs.readSync(fd, b, 0, max, 0); return b.subarray(0, n).toString("utf8"); } finally { fs.closeSync(fd); } }, "");
@@ -203,11 +254,14 @@ export function findSessions(since: number, h = home(), knownDirs: string[] = []
   walk(path.join(process.env.CODEX_HOME || path.join(h, ".codex"), "sessions"), "Codex", 0);
   for (const [ai, folder] of OTHER_AIS) if (ai !== "Codex") walk(path.join(h, folder), ai, 0);
   const fresh = files.map(([f, ai, dir]) => [f, ai, dir, mtime(f)] as [string, string, string, number]).filter((x) => x[3] >= since).sort((a, b) => b[3] - a[3]).slice(0, 1500);
+  let budget = 600 * 1024 * 1024; // the newest sessions are read first, and a very long history stops here
   for (const [file, ai, known, end] of fresh) {
+    if (budget <= 0) break;
+    budget -= Math.min(48 * 1024 * 1024, safe(() => fs.statSync(file).size, 0));
     // Gemini CLI keeps a session under a fingerprint of the project path, not the path itself.
     const mark = /[\\/]tmp[\\/]([0-9a-f]{64})[\\/]/.exec(file);
-    const r = readSession(file), dir = known || r.dir || (mark && print.get(mark[1])) || "";
-    if (r.ask && dir && path.isAbsolute(dir)) out.push({ ai, dir: path.resolve(dir), start: r.start || end, end, ask: r.ask });
+    const r = readTurns(file), dir = known || r.dir || (mark && print.get(mark[1])) || "";
+    if (r.turns.length && dir && path.isAbsolute(dir)) out.push({ ai, dir: path.resolve(dir), start: r.turns[0].start || end, end, ask: firstLine(r.turns[0].ask), turns: r.turns });
   }
   return out;
 }
@@ -221,6 +275,38 @@ export function sessionHow(file: string, at: number, sessions: Session[]): { s: 
   if (live) return { s: live, how: "live" };
   const after = near.filter((x) => x.end <= at && at - x.end < 36 * 3600000).sort((a, b) => b.end - a.end)[0];
   return after ? { s: after, how: "after" } : null;
+}
+
+const lowOf = new WeakMap<Turn, string>();
+const low = (t: Turn) => { let v = lowOf.get(t); if (v == null) { v = t.say.toLowerCase().replace(/\\/g, "/"); lowOf.set(t, v); } return v; };
+/** The request a file was the answer to: the AI named the file in its closing words, and the file was saved after that request began.
+ *  A file the AI made along the way and never handed over has no such request. */
+export function deliveredBy(file: string, at: number, sessions: Session[], h = home()): { s: Session; t: Turn } | null {
+  const base = path.basename(file).toLowerCase(), full = file.toLowerCase().replace(/\\/g, "/"), short = inside(h, file) ? "~/" + path.relative(h, file).toLowerCase().replace(/\\/g, "/") : "";
+  let best: { s: Session; t: Turn } | null = null;
+  for (const s of sessions) {
+    if (!s.turns) continue;
+    const near = inside(s.dir, file);
+    for (const t of s.turns) {
+      if (!t.say || t.start - 2 * 60000 > at) continue;
+      const said = low(t);
+      if (!(near ? said.includes(base) : said.includes(full) || (short && said.includes(short)))) continue;
+      if (!best || t.start > best.t.start) best = { s, t };
+    }
+  }
+  return best;
+}
+/** Files an AI named by their full path in a closing answer, wherever they are: a picture saved to the Desktop, say. */
+export function namedPaths(sessions: Session[], since: number, h = home()): string[] {
+  const out = new Set<string>();
+  for (const s of sessions) for (const t of s.turns || []) {
+    if (!t.say || t.end < since) continue;
+    for (const m of t.say.matchAll(/(?<![\w.\-~:\\/])(?:~|[A-Za-z]:)?[\\/][^\s`'"<>|*)\]]+\.[A-Za-z0-9]{2,5}/g)) {
+      let p = m[0].replace(/[.,;:]+$/, ""); if (p.startsWith("~")) p = path.join(h, p.slice(1));
+      if (path.isAbsolute(p) && out.size < 2000) out.add(path.resolve(p));
+    }
+  }
+  return [...out];
 }
 
 const TYPES: [string, RegExp][] = [
@@ -317,7 +403,11 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
   const since = now - 14 * DAY, roots = rootsIn || findRoots(since);
   // `false` means the owner switched "Made for" off: no session is opened at all.
   const sessions = sessionsIn === false ? [] : sessionsIn || (rootsIn ? [] : findSessions(since - DAY, home(), roots.map((r) => r.dir)));
-  const sidOf = (x: Session) => "s" + crypto.createHash("sha1").update(x.ai + "|" + x.dir + "|" + x.start).digest("hex").slice(0, 10);
+  const sidOf = (x: Session, t?: Turn) => "s" + crypto.createHash("sha1").update(x.ai + "|" + x.dir + "|" + (t ? t.start : x.start)).digest("hex").slice(0, 10);
+  // With the requests read, only what an AI handed over in a closing answer is listed. Everything else it saved was working material.
+  const final = sessions.some((x) => x.turns), ownDirs = new Set(roots.filter((r) => r.own).map((r) => r.dir));
+  let working = 0;
+  const handed = (hit: { s: Session; t: Turn }) => ({ why: firstLine(hit.t.ask), prompt: hit.t.ask, said: hit.t.say.slice(0, 700), sid: sidOf(hit.s, hit.t), sFrom: hit.t.start, sTo: hit.t.end, steps: hit.t.steps, how: "named" });
   const byDir = new Map<string, Root[]>();
   for (const r of roots) byDir.set(r.dir, [...(byDir.get(r.dir) || []), r]);
   // A folder inside another found folder is listed once, under the deeper one.
@@ -336,6 +426,15 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
       const file = path.basename(f.path);
       // Code, a project's own notes and icons, and tiny pictures are part of building it, not something made to be looked at.
       if (f.type === "code" || PART_OF_CODE.test(file) || (f.type === "image" && f.size < 3000)) { p.code++; p.codeAt = Math.max(p.codeAt, Math.min(f.at, now)); continue; }
+      if (final) {
+        const got = deliveredBy(f.path, f.at, sessions);
+        // An app's own outputs folder holds what it handed over. Its scratch and cache folders do not.
+        const shelfOut = !got && ownDirs.has(dir) && /^(outputs?|artifacts|generated|generated_images|exports|images|media|videos)$/i.test(path.basename(dir));
+        if (!got && !shelfOut) { working++; continue; }
+        p.made++;
+        items.push({ id: idOf(f.path), title: nameOf(f.path, f.type, p.name), file, type: f.type, ai: got?.s.ai || ai, project: p.name, path: f.path, rel: path.dirname(path.relative(home2, f.path)).replace(/^\.$/, ""), at: Math.min(f.at, now), born: Math.min(f.born, now), size: f.size, ...(got ? handed(got) : { how: "own" }) });
+        continue;
+      }
       const hit = sessionHow(f.path, f.at, sessions), from = hit?.s;
       p.made++;
       items.push({ id: idOf(f.path), title: nameOf(f.path, f.type, p.name), file, type: f.type, ai: from?.ai || ai, project: p.name, path: f.path, rel: path.dirname(path.relative(home2, f.path)).replace(/^\.$/, ""), at: Math.min(f.at, now), born: Math.min(f.born, now), size: f.size,
@@ -344,7 +443,18 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
   }
   // An AI opened in the home folder, or in Desktop, Documents or Downloads: only what was saved while it was open there.
   const places = new Map<string, Session[]>();
-  for (const x of sessions) if (sharedPlace(x.dir)) places.set(x.dir, [...(places.get(x.dir) || []), x]);
+  for (const x of final ? [] : sessions) if (sharedPlace(x.dir)) places.set(x.dir, [...(places.get(x.dir) || []), x]);
+  // A file the AI named by its full path, outside any project: on the Desktop, in Downloads, anywhere.
+  for (const file of final ? namedPaths(sessions, since) : []) {
+    if (taken.has(file)) continue;
+    const st = safe(() => fs.statSync(file), null as fs.Stats | null), type = typeOf(file);
+    if (!st || !st.isFile() || !st.size || st.mtimeMs < since || !type || type === "code" || PART_OF_CODE.test(path.basename(file))) continue;
+    const got = deliveredBy(file, st.mtimeMs, sessions);
+    if (!got) continue;
+    taken.add(file);
+    const name = pretty(path.dirname(file));
+    items.push({ id: idOf(file), title: nameOf(file, type, name), file: path.basename(file), type, ai: got.s.ai, project: name, path: file, rel: "", at: Math.min(Math.round(st.mtimeMs), now), born: Math.min(Math.round(Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs)), now), size: st.size, ...handed(got) });
+  }
   for (const [dir, here] of places) {
     const name = path.resolve(dir) === path.resolve(home()) ? "Home folder" : pretty(dir);
     for (const f of listFiles(dir, since, 4000, path.resolve(dir) === path.resolve(home()) ? 1 : 3, /^(node_modules|dist|build|out|target|vendor|venv|env|__pycache__|coverage|tmp|temp|cache|logs?|Pods|DerivedData|bower_components|site-packages|Library|AppData|Applications)$/i)) {
@@ -360,7 +470,7 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
   const rest = items.filter((x) => !seenMedia(x)).sort((a, b) => b.at - a.at).slice(0, 3000);
   for (const x of [...media, ...rest]) Object.assign(x, factsOf(x.path, x.type, x.size));
   return {
-    when: now, v: 2, why: sessionsIn !== false, items: [...media, ...rest].sort((a, b) => b.at - a.at),
+    when: now, v: 3, mode: final ? "final" : "all", working, why: sessionsIn !== false, items: [...media, ...rest].sort((a, b) => b.at - a.at),
     code: [...projects.values()].filter((p) => p.code > 0).map((p) => ({ project: p.name, ai: [...p.ai].join(" and "), files: p.code, at: p.codeAt, dir: p.dir })).sort((a, b) => b.at - a.at).slice(0, 60),
     roots: [...projects.values()].map((p) => ({ name: p.name, ai: [...p.ai].join(" and "), dir: p.dir })),
   };

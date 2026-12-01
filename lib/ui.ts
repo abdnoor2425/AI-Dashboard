@@ -189,7 +189,8 @@ function madeView(ws: any, now: number) {
     const mins = x.sFrom && x.sTo ? Math.max(1, Math.round((x.sTo - x.sFrom) / 60000)) : 0;
     return { id: x.id, title: x.title, file, type: x.type, ai: x.ai, project: x.project || "", path: x.path || "", day, when: (day === 0 ? "Today" : day === 1 ? "Yesterday" : date.replace(/ \d{4}$/, "")) + ", " + clock, made: date + ", " + clock,
       why: x.why || "", size: !x.size ? "" : kb < 1 ? x.size + " bytes" : kb < 1024 ? Math.round(kb) + " KB" : (kb / 1024).toFixed(1) + " MB", ext: (/\.([a-z0-9]+)$/i.exec(file)?.[1] || "").toUpperCase(),
-      born: x.born && x.at - x.born > 90000 ? stamp(x.born) : "", facts, rel: x.rel || "", sid: x.sid || "", how: x.how || "",
+      born: x.born && x.at - x.born > 90000 ? stamp(x.born) : "", facts, rel: x.rel || "", sid: x.sid || "", how: x.how || "", prompt: x.prompt || "", said: x.said || "", steps: x.steps || 0,
+      took: x.how === "named" && x.sFrom && x.sTo ? (mins >= 120 ? Math.round(mins / 60) + " hours" : mins + (mins === 1 ? " minute" : " minutes")) : "", asked: x.how === "named" && x.sFrom ? stamp(x.sFrom) : "",
       session: x.sFrom ? stamp(x.sFrom) + " · ran " + (mins >= 120 ? Math.round(mins / 60) + " hours" : mins + (mins === 1 ? " minute" : " minutes")) : "",
       play: /\.(mp4|m4v|mov|webm|mp3|wav|m4a|aac|ogg|flac)$/i.test(file),
       txt: x.title.replace(/\.[a-z0-9]+$/i, ""), pic: x.type === "image" && /\.(png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(file), peek: /\.(md|mdx|txt|csv|html?)$/i.test(file) };
@@ -197,9 +198,9 @@ function madeView(ws: any, now: number) {
   const code = (m.code || []).map((c: any) => ({ project: c.project, ai: c.ai, files: c.files, when: since(c.at, now) }));
   const count = (t: string[]) => view.filter((x: any) => t.includes(x.type)).length;
   return {
-    state: m.when ? (view.length ? "ok" : "empty") : "off", old: !!m.when && (now - m.when > HOUR || (m.v || 1) < 2), when: since(m.when, now), from: new Date(end - 14 * DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long" }), total: view.length, shown: view.slice(0, 2000),
+    state: m.when ? (view.length ? "ok" : "empty") : "off", old: !!m.when && (now - m.when > HOUR || (m.v || 1) < 3), when: since(m.when, now), from: new Date(end - 14 * DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long" }), total: view.length, shown: view.slice(0, 2000),
     perDay, ais: Object.entries(ais).sort((a, b) => b[1] - a[1]), counts: { image: count(["image"]), video: count(["video"]), audio: count(["audio"]), doc: count(["doc"]), site: count(["site"]), other: count(["doc", "code", "site"]) },
-    code, why: m.why !== false, explained: view.filter((x: any) => x.why).length,
+    code, why: m.why !== false, mode: m.mode || "all", working: m.working || 0, explained: view.filter((x: any) => x.why).length,
     last24: (m.items || []).filter((x: any) => x.at >= now - DAY).length, roots: m.roots || [],
   };
 }

@@ -272,14 +272,15 @@ test("AI made: every item has a readable name, what it was made for, and its tim
   const cx = path.join(h, ".codex", "sessions", "2026", "11"); fs.mkdirSync(cx, { recursive: true });
   fs.writeFileSync(path.join(cx, "r.jsonl"), line({ timestamp: new Date(now - 30 * min).toISOString(), type: "session_meta", payload: { cwd: path.join(h, "work", "fernway") } }) + line({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>x</environment_context>" }] } }) + line({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Draw the autumn menu poster" }] } }));
   const before = process.env.CODEX_HOME; delete process.env.CODEX_HOME;
-  const sessions = findSessions(now - 15 * 86400000, h);
+  // Only the folder, the times and the first request are used here. What each request delivered has its own test.
+  const sessions = findSessions(now - 15 * 86400000, h).map(({ turns, ...s }) => s);
   if (before) process.env.CODEX_HOME = before;
   assert.deepEqual(sessions.map((x) => [x.ai, path.basename(x.dir), x.ask]).sort(), [
     ["Claude Code", "other", "Something for another project"],
     ["Claude Code", "platewise-launch", "Make the hero picture and a landing page for the Platewise launch"],
     ["Claude Code", "platewise-launch", "Write the launch brief for Friday"],
     ["Codex", "fernway", "Draw the autumn menu poster"]]);
-  assert.ok(!JSON.stringify(sessions).includes("private"), "only the first request is kept");
+  assert.ok(!JSON.stringify(sessions).includes("private"), "the card line is the first request only");
   assert.equal(askOf({ type: "assistant", message: { role: "assistant", content: "hi" } }), "");
   assert.equal(sessionFor(brief, now - 5 * min, sessions)!.ask, "Write the launch brief for Friday");
 

@@ -59,25 +59,55 @@ export async function startServer() {
 const exists = (p) => { try { return !!p && fs.existsSync(p); } catch { return false; } };
 const which = (cmd) => spawnSync(process.platform === "win32" ? "where" : "which", [cmd], { encoding: "utf8" }).stdout?.split(/\r?\n/)[0]?.trim() || "";
 
+/** The Google accounts connected to the dashboard, read from this computer's own sign-in file. */
+export function connectedEmails(home = HOME) {
+  try { return [...new Set(Object.values(JSON.parse(fs.readFileSync(path.join(home, "secrets.json"), "utf8"))).map((s) => String(s?.google?.email || "").toLowerCase()).filter(Boolean))]; } catch { return []; }
+}
+
+/** Where each browser keeps its profiles on this computer. */
+export function profileHome(browser, platform = process.platform, home = os.homedir(), env = process.env) {
+  const b = browser.toLowerCase(), kind = /edge/.test(b) ? "edge" : /brave/.test(b) ? "brave" : /chromium/.test(b) ? "chromium" : /arc/.test(b) ? "arc" : "chrome";
+  if (platform === "win32") { const local = env.LOCALAPPDATA || path.join(home, "AppData", "Local"); return path.join(local, ...{ edge: ["Microsoft", "Edge"], brave: ["BraveSoftware", "Brave-Browser"], chromium: ["Chromium"], arc: ["Arc"], chrome: ["Google", "Chrome"] }[kind], "User Data"); }
+  if (platform === "darwin") return path.join(home, "Library", "Application Support", ...{ edge: ["Microsoft Edge"], brave: ["BraveSoftware", "Brave-Browser"], chromium: ["Chromium"], arc: ["Arc", "User Data"], chrome: ["Google", "Chrome"] }[kind]);
+  return path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), ...{ edge: ["microsoft-edge"], brave: ["BraveSoftware", "Brave-Browser"], chromium: ["chromium"], arc: ["arc"], chrome: ["google-chrome"] }[kind]);
+}
+
+/** The browser profile that is signed in to one of these accounts, so links to mail open where that mailbox is. Empty when none is. */
+export function profileFor(dataDir, emails) {
+  if (!emails.length) return "";
+  try {
+    const cache = JSON.parse(fs.readFileSync(path.join(dataDir, "Local State"), "utf8"))?.profile?.info_cache || {};
+    for (const email of emails) for (const [dir, info] of Object.entries(cache)) if (String(info?.user_name || "").toLowerCase() === email && /^[\w .-]{1,60}$/.test(dir)) return dir;
+  } catch { /* no profiles to read */ }
+  return "";
+}
+
 /** Opens the dashboard in its own app window, using Chrome or Edge when there is one, else the default browser. */
 export function openWindow(url = APP_URL) {
+  const emails = connectedEmails();
+  // The window opens in the browser profile of the connected Google account, when a browser has one.
+  const pick = (list) => { const withProfile = list.map((b) => ({ ...b, profile: profileFor(profileHome(b.name), emails) })); return withProfile.find((b) => b.profile) || withProfile[0]; };
+  const inProfile = (b) => (b.profile ? [`--profile-directory=${b.profile}`, ...app] : app);
   // A Mac keeps the window at a calm size; Windows and Linux fill the screen, so it fits a small laptop too.
   const app = [`--app=${url}`, ...(process.platform === "darwin" ? ["--window-size=1440,920"] : ["--start-maximized"])];
   const go = (cmd, args) => { const c = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true }); c.on("error", () => console.log("  Open " + url + " in your browser.")); c.unref(); };
   if (process.platform === "win32") {
     const pf = process.env.ProgramFiles || "C:\\Program Files", pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-    const exe = [
+    const found = [
       path.join(pf, "Google", "Chrome", "Application", "chrome.exe"), path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"), path.join(local, "Google", "Chrome", "Application", "chrome.exe"),
       path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"), path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
-    ].find(exists);
-    return exe ? go(exe, app) : go("cmd", ["/c", "start", "", url]);
+    ].filter(exists).map((exe) => ({ exe, name: /msedge/i.test(exe) ? "edge" : "chrome" }));
+    const b = found.length ? pick(found) : null;
+    return b ? go(b.exe, inProfile(b)) : go("cmd", ["/c", "start", "", url]);
   }
   if (process.platform === "darwin") {
-    const name = ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Arc"].find((n) => exists(`/Applications/${n}.app`) || exists(path.join(os.homedir(), "Applications", `${n}.app`)));
-    return name ? go("open", ["-na", name, "--args", ...app]) : go("open", [url]);
+    const found = ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Arc"].filter((n) => exists(`/Applications/${n}.app`) || exists(path.join(os.homedir(), "Applications", `${n}.app`))).map((name) => ({ name }));
+    const b = found.length ? pick(found) : null;
+    return b ? go("open", ["-na", b.name, "--args", ...inProfile(b)]) : go("open", [url]);
   }
-  const bin = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"].map(which).find(Boolean);
-  return bin ? go(bin, app) : go("xdg-open", [url]);
+  const found = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"].map((name) => ({ name, exe: which(name) })).filter((x) => x.exe);
+  const b = found.length ? pick(found) : null;
+  return b ? go(b.exe, inProfile(b)) : go("xdg-open", [url]);
 }
 
 async function main() {
