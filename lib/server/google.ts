@@ -272,13 +272,17 @@ export function mailItem(m: any, owner: string, now: number) {
   };
 }
 
+/** A mail link that opens in the connected account's own mailbox, whichever accounts the browser is signed in to. */
+export const mailUrl = (me: string, where: string) => `https://mail.google.com/mail/${me ? "?authuser=" + encodeURIComponent(me) : "u/0/"}#${where}`;
+
 export async function syncGmail(wsId: string) {
+  const me = getSecrets(wsId).google?.email || "";
   const list = await g(wsId, "https://gmail.googleapis.com/gmail/v1/users/me/messages?labelIds=INBOX&labelIds=UNREAD&maxResults=15");
   const out: any[] = [];
   for (const m of list.messages || []) {
     const d = await g(wsId, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
     const h = (n: string) => (d.payload?.headers || []).find((x: any) => x.name.toLowerCase() === n)?.value || "";
-    out.push({ id: "gm-" + m.id, tool: "gmail", from: h("from").replace(/<.*>/, "").replace(/"/g, "").trim() || h("from"), subject: h("subject") || "(no subject)", preview: "", at: Number(d.internalDate) || Date.now(), needsReply: mailNeedsReply(d.labelIds || [], h("from")), scope: null, scopeLabel: "", url: `https://mail.google.com/mail/u/0/#inbox/${d.threadId}` });
+    out.push({ id: "gm-" + m.id, tool: "gmail", from: h("from").replace(/<.*>/, "").replace(/"/g, "").trim() || h("from"), subject: h("subject") || "(no subject)", preview: "", at: Number(d.internalDate) || Date.now(), needsReply: mailNeedsReply(d.labelIds || [], h("from")), scope: null, scopeLabel: "", url: mailUrl(me, "inbox/" + d.threadId) });
   }
   return out;
 }
@@ -301,7 +305,7 @@ export function sentRow(d: any, want: string, me = "") {
   const h = (n: string) => (d.payload?.headers || []).filter((x: any) => String(x.name).toLowerCase() === n).map((x: any) => String(x.value)).join(", ");
   const to: string[] = (h("to") + ", " + h("cc")).toLowerCase().match(/[^\s<>,;"']+@[^\s<>,;"']+/g) || [];
   if (!want || !to.includes(want)) return null;
-  return { id: "gm-" + d.id, subject: h("subject") || "(no subject)", at: Number(d.internalDate) || 0, url: `https://mail.google.com/mail/${me ? "?authuser=" + encodeURIComponent(me) : "u/0/"}#all/${d.threadId || d.id}` };
+  return { id: "gm-" + d.id, subject: h("subject") || "(no subject)", at: Number(d.internalDate) || 0, url: mailUrl(me, "all/" + (d.threadId || d.id)) };
 }
 
 export async function syncDrive(wsId: string) {
