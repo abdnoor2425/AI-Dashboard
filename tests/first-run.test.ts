@@ -90,9 +90,9 @@ test("the window opens in the browser profile of the connected Google account, a
   assert.equal(profileFor(dir, []), "");
   assert.equal(profileFor(px.join(dir, "missing"), ["dana@example.com"]), "", "a browser with no profiles is opened as before");
   assert.deepEqual(connectedEmails(px.join(dir, "missing")), []);
-  assert.equal(profileHome("Google Chrome", "darwin", "/Users/dana", {}), px.join("/Users/dana", "Library", "Application Support", "Google", "Chrome"));
-  assert.equal(profileHome("edge", "win32", "C:\\Users\\dana", { LOCALAPPDATA: "L" }), px.join("L", "Microsoft", "Edge", "User Data"));
-  assert.equal(profileHome("chromium-browser", "linux", "/home/dana", {}), px.join("/home/dana", ".config", "chromium"));
+  assert.equal(profileHome("Google Chrome", "darwin", "/Users/dana", {} as any), px.join("/Users/dana", "Library", "Application Support", "Google", "Chrome"));
+  assert.equal(profileHome("edge", "win32", "C:\\Users\\dana", { LOCALAPPDATA: "L" } as any), px.join("L", "Microsoft", "Edge", "User Data"));
+  assert.equal(profileHome("chromium-browser", "linux", "/home/dana", {} as any), px.join("/home/dana", ".config", "chromium"));
   assert.equal(mailUrl("dana@example.com", "inbox/t1"), "https://mail.google.com/mail/?authuser=dana%40example.com#inbox/t1");
   assert.equal(mailUrl("", "inbox/t1"), "https://mail.google.com/mail/u/0/#inbox/t1");
   fsx.rmSync(dir, { recursive: true, force: true });
