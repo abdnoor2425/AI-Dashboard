@@ -5,7 +5,9 @@ import { DAY } from "./rand.ts";
 
 /** One number with its change on the period before, in percent, when the file gives one. */
 export type Stat = { label: string; value: number; pct: number | null };
-export type SocialPost = { at: number; when: string; text: string; views: number | null; interactions: number | null; network?: string; stats?: [string, string][] };
+export type SocialPost = { at: number; when: string; text: string; views: number | null; interactions: number | null; network?: string; stats?: [string, string][]; url?: string; pic?: string };
+/** What a ranking page holds for each row besides its words: the post's own link and its picture. */
+export type PostExtra = { url?: string; pic?: string };
 export type FileNetwork = { id: string; name: string; followers: number; followersDelta: number; reach: number; reachPrev: number; series: { t: number; v: number }[];
   /** Filled from a full report: every number the report holds for this network, in the report's own groups, its posts and its audience lists. */
   reachLabel?: string; interactions?: number; posts?: number; sum?: Record<string, Stat>; groups?: { title: string; items: Stat[] }[]; lists?: { title: string; rows: [string, number][] }[]; top?: SocialPost[]; from?: string };
@@ -278,12 +280,13 @@ function statsOf(lines: string[]): { first: Stat | null; items: Stat[] } {
 }
 
 /** The rows of a ranking page: a day, a time, the post's words, then "Go" and its numbers. */
-function postsOf(lines: string[]): { key: string; post: SocialPost; nums: string[] }[] {
-  const out: { key: string; post: SocialPost; nums: string[] }[] = [];
+function postsOf(lines: string[], extra?: PostExtra[]): { key: string; post: SocialPost; nums: string[] }[] {
+  const out: { key: string; post: SocialPost; nums: string[] }[] = []; let row = -1;
   const head = lines.find((l) => /^Published\b.*\bText\b/.test(l)), cols = head ? head.replace(/^Published\s+(Type\s+)?Text\s*/, "").split(/\s+/).filter(Boolean) : [];
   for (let i = 0; i < lines.length; i++) {
     if (!R_DAY.test(lines[i])) continue;
-    const day = lines[i]; let time = "", words: string[] = [], nums: string[] | null = null, j = i + 1;
+    row++;
+    const day = lines[i], more = extra?.[row] || {}; let time = "", words: string[] = [], nums: string[] | null = null, j = i + 1;
     for (; j < lines.length && !R_DAY.test(lines[j]); j++) {
       let l = lines[j];
       const tm = R_TIME.exec(l); if (tm && !time) { time = tm[1]; l = l.slice(tm[0].length); }
@@ -296,7 +299,7 @@ function postsOf(lines: string[]): { key: string; post: SocialPost; nums: string
     const t = Date.parse(`${day} ${time || "12:00 PM"} UTC`), plain = nums.filter((n) => R_NUM.test(n));
     const text = words.join(" ").replace(/\s+/g, " ").replace(/\s*\.\.\.$/, "…").trim();
     const stats = cols.length && cols.length === nums.length ? cols.map((c, k) => [c, nums![k]] as [string, string]).filter((x) => x[1] !== "-") : undefined;
-    out.push({ key: `${day} ${time}`, nums, post: { at: Number.isFinite(t) ? t : 0, when: `${day.replace(/, \d{4}$/, "")}${time ? ", " + time : ""}`, text: text || "A post with no words", views: plain.length ? num(plain[0]) : null, interactions: null, stats } });
+    out.push({ key: `${day} ${time}`, nums, post: { at: Number.isFinite(t) ? t : 0, when: `${day.replace(/, \d{4}$/, "")}${time ? ", " + time : ""}`, text: text || "A post with no words", views: plain.length ? num(plain[0]) : null, interactions: null, stats, ...(more.url ? { url: more.url } : {}), ...(more.pic ? { pic: more.pic } : {}) } });
   }
   return out;
 }
@@ -304,7 +307,7 @@ function postsOf(lines: string[]): { key: string; post: SocialPost; nums: string
 /** True when the pages look like a Metricool report rather than a table that happened to be saved as PDF. */
 export const isReport = (pages: string[]) => pages.filter((p) => p.split("\n").some((l) => R_RANGE.test(l.trim()))).length >= 3 && pages.some((p) => /\b(Followers|Impressions)\b/.test(p));
 
-export function socialFromReport(pagesText: string[], file: string, at: number): SocialFile {
+export function socialFromReport(pagesText: string[], file: string, at: number, extras: (PostExtra[] | undefined)[] = []): SocialFile {
   const pages: PageIn[] = pagesText.map((p) => {
     const lines = p.split(/\r?\n/).map((l) => l.trim()).filter(Boolean), d = lines.findIndex((l) => R_RANGE.test(l));
     return d < 0 ? { body: lines, title: "", brand: "", range: null } : { body: lines.slice(0, d), title: lines[d + 1] || "", brand: lines[d + 2] || "", range: R_RANGE.exec(lines[d]) };
@@ -324,7 +327,7 @@ export function socialFromReport(pagesText: string[], file: string, at: number):
     } else if (/^community growth$/i.test(p.title) && i < firstOwn) firstOwn = i;
   });
   if (!nets.size) throw new Error(NOTHING);
-  for (let i = 0; i < firstOwn; i++) if (/^ranking/i.test(pages[i].title) || (!pages[i].range && pages[i].body.some((l) => R_DAY.test(l))) || (pages[i].range && !pages[i].title)) overall.push(...postsOf(pages[i].body));
+  for (let i = 0; i < firstOwn; i++) if (/^ranking/i.test(pages[i].title) || (!pages[i].range && pages[i].body.some((l) => R_DAY.test(l))) || (pages[i].range && !pages[i].title)) overall.push(...postsOf(pages[i].body, extras[i]));
   for (const r of overall) { const plain = r.nums.filter((n) => R_NUM.test(n)); r.post.interactions = plain.length > 1 ? num(plain[1]) : null; }
   // 2. Each network's own pages.
   const HINT: [RegExp, string][] = [[/^pins$|pin clicks/i, "pinterest"], [/^subscribers$/i, "youtube"], [/^paid followers$/i, "linkedin"], [/^retweets$|^reposts$/i, "x"]];
@@ -342,10 +345,10 @@ export function socialFromReport(pagesText: string[], file: string, at: number):
     if (!cur) continue;
     if (ranking) {
       if (p.title) rankTitle = p.title;
-      for (const r of postsOf(p.body)) {
+      for (const r of postsOf(p.body, extras[i])) {
         // The same post is in the overall ranking with its full words and its interactions: the day, the time and the views tie them together.
         const hit = overall.find((o) => !o.post.network && o.key === r.key && o.post.views != null && r.nums.includes(String(o.post.views)));
-        if (hit) { hit.post.network = cur.name; r.post.text = hit.post.text.length > r.post.text.length ? hit.post.text : r.post.text; r.post.views = hit.post.views; r.post.interactions = hit.post.interactions; }
+        if (hit) { hit.post.url ||= r.post.url; hit.post.pic ||= r.post.pic; r.post.url ||= hit.post.url; r.post.pic ||= hit.post.pic; hit.post.network = cur.name; r.post.text = hit.post.text.length > r.post.text.length ? hit.post.text : r.post.text; r.post.views = hit.post.views; r.post.interactions = hit.post.interactions; }
         if (!cur.top!.some((x) => x.when === r.post.when && x.text === r.post.text)) cur.top!.push({ ...r.post, network: cur.name });
       }
       continue;
@@ -382,4 +385,22 @@ export function mergeSocial(files: SocialFile[]): SocialFile | null {
     from: span.length ? Math.min(...span.map((f) => f.from!)) : null, to: span.length ? Math.max(...span.map((f) => f.to!)) : null,
     totals: sorted.length === 1 ? last.totals : undefined, top: report?.top,
     files: sorted.map((f) => ({ name: f.file, at: f.at, networks: [...new Set(Object.values(f.brands).flat().map((n) => n.name))] })).reverse() };
+}
+
+/** Where a post can be played inside the dashboard: the network's own player for that post. Null when the network has none,
+ *  or the link is not one of its post links. `shape` says how the player is proportioned. */
+export function embedOf(url: string): { src: string; shape: "tall" | "wide" | "card" } | null {
+  let u: URL; try { u = new URL(url); } catch { return null; }
+  if (u.protocol !== "https:") return null;
+  const host = u.hostname.replace(/^(www|m)\./, ""), p = u.pathname;
+  if (host === "youtube.com" || host === "youtu.be") {
+    const id = host === "youtu.be" ? p.slice(1).split("/")[0] : u.searchParams.get("v") || /^\/(?:shorts|embed|live)\/([\w-]{6,})/.exec(p)?.[1] || "";
+    return /^[\w-]{6,20}$/.test(id) ? { src: "https://www.youtube.com/embed/" + id, shape: /^\/shorts\//.test(p) ? "tall" : "wide" } : null;
+  }
+  if (host === "tiktok.com") { const id = /\/video\/(\d{6,25})/.exec(p)?.[1]; return id ? { src: "https://www.tiktok.com/embed/v2/" + id, shape: "tall" } : null; }
+  if (host === "instagram.com") { const m = /^\/(?:[\w.]+\/)?(reel|p|tv)\/([\w-]{5,20})/.exec(p); return m ? { src: `https://www.instagram.com/${m[1]}/${m[2]}/embed`, shape: "tall" } : null; }
+  if (host === "linkedin.com") { const urn = /\/feed\/update\/(urn:li:(?:activity|share|ugcPost):\d+)/.exec(decodeURIComponent(p))?.[1]; return urn ? { src: "https://www.linkedin.com/embed/feed/update/" + urn, shape: "card" } : null; }
+  if (host === "pinterest.com") { const id = /\/pin\/(\d{5,25})/.exec(p)?.[1]; return id ? { src: "https://assets.pinterest.com/ext/embed.html?id=" + id, shape: "tall" } : null; }
+  if (host === "facebook.com" && p.length > 1) return { src: `https://www.facebook.com/plugins/${/\/(videos|reel|watch)\b/.test(p) ? "video" : "post"}.php?href=${encodeURIComponent(url)}&show_text=true&width=500`, shape: "card" };
+  return null;
 }

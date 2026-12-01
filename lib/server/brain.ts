@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { HOME } from "./store.ts";
+import { findRoots } from "./made.ts";
 
-const MAX_SOURCES = 8;
+export const MAX_SOURCES = 40;
 /** How much one connected folder may hold. A test makes it small to check that every project still gets its share. */
 export const brainLimits = { nodes: 60000, entries: 400000 };
 const MAX_IN_FOLDER = 4000;
@@ -27,7 +28,7 @@ export class BrainError extends Error {
 
 // A source is either a whole WorkOS (every folder inside it is a project) or one project folder on its own.
 type Kind = "workos" | "project";
-type Source = { id: string; name: string; path: string; kind?: Kind; excluded?: string[]; indexedAt: number; fileCount: number; skipped: number; heavy?: number; warnings: string[] };
+type Source = { id: string; name: string; path: string; kind?: Kind; ai?: string; excluded?: string[]; indexedAt: number; fileCount: number; skipped: number; heavy?: number; warnings: string[] };
 type Node = { id: string; sourceId: string; name: string; path: string; kind: "folder" | "file"; extension: string; size: number; modifiedAt: number; readable: boolean };
 type Link = { source: string; target: string; kind: "contains" | "reference" | "mention" };
 type Indexed = { source: Source; nodes: Node[]; links: Link[] };
@@ -421,6 +422,38 @@ export function brainFilePath(workspaceId: string, id: string, home = HOME) {
     return file;
   }
   throw new BrainError("This item is not in the selected workspace.", 404);
+}
+
+/** The folders the AI apps on this computer worked in over the last 30 days, and whether each is already in the Second Brain.
+ *  An app's own output folder is not a project, so it is left out. */
+export function aiFolders(workspaceId: string, home = HOME, now = Date.now(), found?: { dir: string; ai: string; at: number; own?: boolean }[]) {
+  const indexes = load(workspaceId, home), by = new Map<string, { path: string; name: string; ai: string[]; at: number }>();
+  for (const r of found || findRoots(now - 30 * 86400000)) {
+    if (r.own) continue;
+    const o = by.get(normalize(r.dir)) || { path: r.dir, name: path.basename(r.dir), ai: [], at: 0 };
+    if (!o.ai.includes(r.ai)) o.ai.push(r.ai); o.at = Math.max(o.at, r.at); by.set(normalize(r.dir), o);
+  }
+  // A folder inside another found folder comes in with it.
+  const all = [...by.values()], top = all.filter((f) => !all.some((g) => g !== f && within(g.path, f.path)));
+  return top.sort((a, b) => b.at - a.at).map((f) => ({ ...f, ai: f.ai.join(" and "), inBrain: indexes.some((x) => within(x.source.path, f.path) || within(f.path, x.source.path)) }));
+}
+/** Adds the folders the AIs work in to the Second Brain, each as one project. Only folders the scan itself found can be added this way.
+ *  A folder that cannot be read, or is already covered, is passed over, and the rest still go in. */
+export function addAiFolders(workspaceId: string, only?: unknown, home = HOME, now = Date.now(), found?: { dir: string; ai: string; at: number; own?: boolean }[]) {
+  const want = Array.isArray(only) ? new Set(only.map((p) => normalize(String(p)))) : null;
+  const indexes = load(workspaceId, home), added: { name: string; ai: string; files: number }[] = [], passed: string[] = [];
+  for (const f of aiFolders(workspaceId, home, now, found)) {
+    if (f.inBrain || (want && !want.has(normalize(f.path)))) continue;
+    if (indexes.length >= MAX_SOURCES || added.length >= 24) { passed.push(f.name); continue; }
+    try {
+      const root = sourceRoot(f.path, home);
+      if (indexes.some((x) => within(x.source.path, root) || within(root, x.source.path))) continue;
+      const made = scan(randomUUID(), f.name, root, "project");
+      made.source.ai = f.ai; indexes.push(made); added.push({ name: f.name, ai: f.ai, files: made.source.fileCount });
+    } catch { passed.push(f.name); }
+  }
+  if (added.length) save(workspaceId, indexes, home);
+  return { added, passed, ...view(indexes) };
 }
 
 export function changeBrain(workspaceId: string, body: { action?: unknown; path?: unknown; name?: unknown; sourceId?: unknown; kind?: unknown; leftOut?: unknown }, home = HOME) {

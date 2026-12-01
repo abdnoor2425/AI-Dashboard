@@ -309,8 +309,41 @@ function FolderBrowser({ workspaceId, onPick, onClose }: { workspaceId: string; 
   );
 }
 
+type AiFolder = { path: string; name: string; ai: string; inBrain: boolean };
+/** The folders the AI apps on this computer work in. Each can join the Second Brain as a project, one by one or all together. */
+function AiFolders({ workspaceId, locked, tick, onAdded }: { workspaceId: string; locked: boolean; tick: number; onAdded: (text: string) => void }) {
+  const [list, setList] = useState<AiFolder[] | null>(null);
+  const [busy, setBusy] = useState("");
+  useEffect(() => { if (locked) return; let on = true; api("brain", { query: { workspaceId, action: "ai-folders" } }).then((r) => { if (on) setList(r.folders || []); }, () => { if (on) setList([]); }); return () => { on = false; }; }, [workspaceId, locked, tick]);
+  const left = (list || []).filter((f) => !f.inBrain), inside = (list || []).length - left.length;
+  if (locked || !list || !list.length) return null;
+  async function add(paths: string[] | null, key: string) {
+    setBusy(key);
+    try { const r = await api("brain", { body: { workspaceId, action: "add-ai", ...(paths ? { paths } : {}) } }); const n = (r.added || []).length; onAdded(n ? `${n} ${n === 1 ? "folder" : "folders"} your AIs work in ${n === 1 ? "was" : "were"} added.${r.passed?.length ? ` ${r.passed.length} could not be read.` : ""}` : "Those folders could not be added."); }
+    catch (e: any) { onAdded(e?.message || "That did not work."); }
+    finally { setBusy(""); }
+  }
+  return (
+    <div style={{ marginTop: 32 }}>
+      <Section title="Folders your AIs work in" i={1} action={left.length > 1 ? <button className="btn sm primary" disabled={!!busy} onClick={() => add(null, "all")}><Icon name="plus" size={14} />{busy === "all" ? "Reading…" : `Add all ${left.length}`}</button> : <span className="t-foot">Found by Scan for AI</span>}>
+        <div className="card group">
+          {left.map((f) => (
+            <div className="row brain-src" key={f.path}>
+              <span className="glyph"><Icon name="files" size={18} /></span>
+              <span className="row-main"><span className="row-title">{f.name} <span className="chip line" style={{ marginLeft: 6 }}>{f.ai}</span></span><span className="row-sub brain-path">{f.path}</span></span>
+              <button className="btn sm" disabled={!!busy} onClick={() => add([f.path], f.path)}><Icon name="plus" size={14} />{busy === f.path ? "Reading…" : "Add"}</button>
+            </div>
+          ))}
+          {!left.length && <div style={{ padding: "18px" }}><div className="row-title">Every folder your AIs work in is in your Second Brain</div><div className="row-sub">{inside} {inside === 1 ? "folder" : "folders"}. Scan for AI finds new ones.</div></div>}
+        </div>
+      </Section>
+    </div>
+  );
+}
+
 function Edit() {
   const b = useBrain();
+  const [aiTick, setAiTick] = useState(0);
   const [kind, setKind] = useState<"workos" | "project">("workos");
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
@@ -362,13 +395,13 @@ function Edit() {
         </div>
       )}
 
-      <Section title="Where it reads from" action={<span className="t-foot">{sources.length} of 8 sources</span>}>
+      <Section title="Where it reads from" action={<span className="t-foot">{sources.length} of 40 sources</span>}>
         <div className="card group">
           {sources.map((s) => (
             <div className="row brain-src" key={s.id}>
               <span className="glyph"><Icon name={s.kind === "workos" ? "second-brain" : "files"} size={18} /></span>
               <span className="row-main">
-                <span className="row-title">{s.name} <span className="chip line" style={{ marginLeft: 6 }}>{s.kind === "workos" ? "WorkOS" : "Project folder"}</span></span>
+                <span className="row-title">{s.name} <span className="chip line" style={{ marginLeft: 6 }}>{s.kind === "workos" ? "WorkOS" : (s as any).ai ? "AI folder · " + (s as any).ai : "Project folder"}</span></span>
                 <span className="row-sub brain-path">{s.path}</span>
                 <span className="row-sub">{s.kind === "workos" ? `${facts?.projects.filter((p) => p.sourceId === s.id).length || 0} projects · ` : ""}{s.fileCount.toLocaleString()} files · read {ago(s.indexedAt, b.now)}{s.skipped ? ` · ${s.skipped} skipped for safety` : ""}</span>
                 {s.warnings.map((w, i) => <span key={i} className="row-sub" style={{ color: "var(--warn)" }}>{w}</span>)}
@@ -399,6 +432,8 @@ function Edit() {
           </form>
         </div>
       </Section>
+
+      <AiFolders workspaceId={b.workspaceId} locked={locked} tick={aiTick + sources.length} onAdded={(text) => { setMsg({ ok: !/could not|did not/.test(text), text }); setRead(null); b.reload(); window.dispatchEvent(new CustomEvent("aid:brain")); setAiTick((n) => n + 1); }} />
 
       {sources.some((s) => s.kind === "workos") && facts && (
         <div style={{ marginTop: 32 }}>

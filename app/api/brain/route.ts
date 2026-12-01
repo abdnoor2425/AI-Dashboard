@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { BrainError, brainFilePath, brainSummary, browseFolders, findFolders, changeBrain, getBrain, getBrainNode } from "@/lib/server/brain";
+import { BrainError, addAiFolders, aiFolders, brainFilePath, brainSummary, browseFolders, findFolders, changeBrain, getBrain, getBrainNode } from "@/lib/server/brain";
 import { openPath } from "@/lib/server/made";
 import { hasWorkspace, loadState } from "@/lib/server/store";
 
@@ -56,8 +56,10 @@ async function serve(req: NextRequest) {
     }
     // Open one indexed file with the computer's own app, or show it in its folder.
     if (post && body.action === "open") return json(await openPath(brainFilePath(workspaceId, String(body.id || "")), String(body.how || "folder")));
+    if (post && body.action === "add-ai") return json(addAiFolders(workspaceId, body.paths));
     if (post) return json(changeBrain(workspaceId, body));
     if (query.get("action") === "node") return json(getBrainNode(workspaceId, query.get("id") || ""));
+    if (query.get("action") === "ai-folders") return json({ folders: aiFolders(workspaceId) });
     if (query.get("action") === "browse") return json(browseFolders(query.get("path")));
     if (query.get("action") === "find") return json(findFolders(query.get("q"), query.get("has") || ""));
     return json(getBrain(workspaceId));

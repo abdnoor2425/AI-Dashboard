@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { brainLimits, brainSummary, browseFolders, findFolders, changeBrain, dropBrain, getBrain, getBrainNode } from "../lib/server/brain.ts";
+import { addAiFolders, aiFolders, brainLimits, brainSummary, browseFolders, findFolders, changeBrain, dropBrain, getBrain, getBrainNode } from "../lib/server/brain.ts";
 
 test("indexes approved folders per workspace and follows explicit references", t => {
   const temp = fs.mkdtempSync(path.join(fs.realpathSync(process.cwd()), "keystone-brain-test-"));
@@ -170,4 +170,28 @@ test("a WorkOS with many projects shows every one of them, even when the first i
   assert.equal(whole.projects.find(p => p.name === names[0])!.files, 400);
   assert.equal(whole.sources[0].fileCount, 400 + 14 * 6);
   assert.deepEqual(whole.sources[0].warnings, []);
+});
+
+test("the folders the AIs work in join the Second Brain, each as a project, beside a WorkOS that was dropped in", t => {
+  const temp = fs.mkdtempSync(path.join(fs.realpathSync(process.cwd()), "keystone-brain-ai-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const home = path.join(temp, "local-data"), now = Date.now();
+  const mk = (rel: string, files: string[]) => { const d = path.join(temp, rel); fs.mkdirSync(d, { recursive: true }); for (const f of files) fs.writeFileSync(path.join(d, f), "notes"); return d; };
+  const workos = path.join(temp, "Studio Projects"); mk("Studio Projects/Platewise", ["brief.md"]); mk("Studio Projects/Fernway", ["plan.md", "notes.md"]);
+  const launch = mk("work/platewise-launch", ["landing.md", "copy.md"]), quotes = mk("work/northline-quotes", ["quote.md"]), inside = mk("work/platewise-launch/site", ["x.md"]);
+  const inWorkos = path.join(workos, "Fernway"), gone = path.join(temp, "work", "deleted"), outputs = mk("ai-home/outputs", ["a.md"]);
+  const found = [{ dir: launch, ai: "Claude Code", at: now - 1000 }, { dir: launch, ai: "Codex", at: now - 500 }, { dir: quotes, ai: "Codex", at: now - 9000 }, { dir: inside, ai: "Cursor", at: now }, { dir: inWorkos, ai: "Claude Code", at: now }, { dir: gone, ai: "Grok", at: now }, { dir: outputs, ai: "Grok", at: now, own: true }];
+  // The whole WorkOS is dropped in first, with however many folders it holds.
+  changeBrain("ws", { action: "connect", path: workos, kind: "workos" }, home);
+  const list = aiFolders("ws", home, now, found);
+  assert.deepEqual(list.map((f) => [f.name, f.ai, f.inBrain]), [["Fernway", "Claude Code", true], ["deleted", "Grok", false], ["platewise-launch", "Claude Code and Codex", false], ["northline-quotes", "Codex", false]], "one row per folder, a folder inside another goes with it, an app's own outputs folder is not a project");
+  const r = addAiFolders("ws", undefined, home, now, found);
+  assert.deepEqual(r.added.map((x) => [x.name, x.ai, x.files]), [["platewise-launch", "Claude Code and Codex", 3], ["northline-quotes", "Codex", 1]]);
+  assert.deepEqual(r.passed, ["deleted"], "a folder that is gone is passed over and the rest still go in");
+  assert.deepEqual(r.sources.map((s: any) => [s.name, s.kind, s.ai || ""]), [["Studio Projects", "workos", ""], ["platewise-launch", "project", "Claude Code and Codex"], ["northline-quotes", "project", "Codex"]]);
+  assert.deepEqual(getBrain("ws", home).projects.map((p: any) => p.name).sort(), ["Fernway", "Platewise", "northline-quotes", "platewise-launch"]);
+  assert.deepEqual(addAiFolders("ws", undefined, home, now, found).added, [], "asking again adds nothing twice");
+  // Only folders the scan found can be added this way, and one can be picked on its own.
+  dropBrain("ws", home);
+  assert.deepEqual(addAiFolders("ws", [quotes, path.join(temp, "Studio Projects")], home, now, found).added.map((x) => x.name), ["northline-quotes"]);
 });
