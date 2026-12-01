@@ -64,3 +64,16 @@ test("which unread emails need a reply, and the next action for each kind of Lin
   assert.match(linearNext({ identifier: "OPS-9", title: "Reply to the supplier", state: { name: "Todo" } }, true), /^Write your answer on OPS-9/);
   assert.match(linearNext({ identifier: "OPS-9", title: "Homepage hero", state: { name: "Todo" } }, false, "Dana Lee"), /^Dana has OPS-9 \(Todo\)/);
 });
+
+test("Needs you can show one source at a time: Gmail, Linear, or everything", async () => {
+  const { fromButtons, fromOnly, fromOf } = await import("../lib/needs-from.ts");
+  const it = (id: string, tool?: string) => ({ id, sources: tool ? [{ tool }] : [] });
+  const list = [it("a", "linear"), it("b", "gmail"), it("c", "linear"), it("d"), it("e", "slack")];
+  assert.deepEqual(fromOnly(list, "gmail").map((i) => i.id), ["b"]);
+  assert.deepEqual(fromOnly(list, "linear").map((i) => i.id), ["a", "c"], "the order stays as it was ranked");
+  assert.deepEqual(fromOnly(list, "other").map((i) => i.id), ["d", "e"]);
+  assert.equal(fromOnly(list, "all"), list);
+  assert.deepEqual(fromButtons(list).map((b) => [b.label, b.count]), [["All", 5], ["Gmail", 1], ["Linear", 2], ["Other", 2]]);
+  assert.deepEqual(fromButtons([it("a", "gmail")]).map((b) => [b.label, b.count]), [["All", 1], ["Gmail", 1], ["Linear", 0]], "Gmail and Linear are always offered, Other only when there is something");
+  assert.equal(fromOf({}), "other");
+});

@@ -2,6 +2,7 @@
 import React, { useState } from "react";
 import { api, useApi, useApp } from "@/lib/client";
 import { ago } from "@/lib/format";
+import { fromButtons, fromOnly, type From } from "@/lib/needs-from";
 import { AttentionRow } from "@/components/attention";
 import { Empty, Fold, Icon, Load, Page, SampleTag, Section, Segmented, SkelRows } from "@/components/ui";
 
@@ -33,6 +34,7 @@ export default function Attention() {
   const app = useApp();
   const q = useApi("attention", { scope: app.scopeKey });
   const [tab, setTab] = useState<"needsYou" | "team" | "verify" | "snoozed" | "done">("needsYou");
+  const [from, setFrom] = useState<From>("all");
   const [logOpen, setLogOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const all = app.scope.id === "all";
@@ -47,7 +49,8 @@ export default function Attention() {
     <Page title="Needs your attention" sub={all ? "Ranked so the right things come first. Each one shows where it came from. Tap a card to act on it." : `For ${app.scopeLabel}. Each one shows where it came from. Tap a card to act on it.`} actions={<><SampleTag show={q.data?.sample} /><button className="btn tinted" onClick={() => setAdding((a) => !a)}><Icon name="plus" size={16} />Add</button></>}>
       <Load q={q} skeleton={<SkelRows n={7} />}>
         {(d) => {
-          const list = d[tab] as any[];
+          const whole = d[tab] as any[], buttons = fromButtons(whole), shown = buttons.some((b) => b.value === from) ? from : "all", list = fromOnly(whole, shown);
+          const name = buttons.find((b) => b.value === shown)?.label || "";
           return (
             <div className="stack">
               <div style={{ overflowX: "auto", margin: "0 -4px", padding: "0 4px" }}>
@@ -59,9 +62,13 @@ export default function Attention() {
               <Fold open={adding}>{adding && <AddItem onDone={() => setAdding(false)} />}</Fold>
               <Section key={tab}>
                 <p className="t-foot" style={{ padding: "0 6px 12px", maxWidth: "70ch" }}>{blurb[tab]}</p>
+                <div className="flex items-center gap-2 flex-wrap" style={{ padding: "0 4px 12px" }}>
+                  <span className="t-cap">Show</span>
+                  <Segmented label="Where it came from" value={shown} onChange={setFrom} options={buttons} />
+                </div>
                 <div className="card group">
                   {list.length ? list.map((it) => <AttentionRow key={it.id} item={it} showScope={all} team={tab === "team"} />) : (
-                    <Empty art={tab === "needsYou" ? "clear" : "quiet"} title={tab === "needsYou" ? "All clear" : tab === "verify" ? "Everything checks out" : "Nothing here"}><p>{tab === "needsYou" ? "Nothing needs you right now. Enjoy the quiet." : tab === "team" ? "You are not waiting on anyone." : tab === "verify" ? "Every item has the facts it needs." : tab === "snoozed" ? "You have not snoozed anything." : "Finished items will show up here."}</p></Empty>
+                    shown !== "all" ? <Empty art="quiet" title={`Nothing from ${name} here`}><p>Choose All to see everything in this list.</p></Empty> : <Empty art={tab === "needsYou" ? "clear" : "quiet"} title={tab === "needsYou" ? "All clear" : tab === "verify" ? "Everything checks out" : "Nothing here"}><p>{tab === "needsYou" ? "Nothing needs you right now. Enjoy the quiet." : tab === "team" ? "You are not waiting on anyone." : tab === "verify" ? "Every item has the facts it needs." : tab === "snoozed" ? "You have not snoozed anything." : "Finished items will show up here."}</p></Empty>
                   )}
                 </div>
               </Section>
