@@ -148,8 +148,8 @@ test("AI made: only what an AI handed over in its closing answer is listed, with
   fs.rmSync(h, { recursive: true, force: true });
 });
 
-test("a request sent through an app's wrapping is still read, a file named from the work folder counts, and the Gemini app's saved pictures show", async () => {
-  const { askOf, unwrap, geminiSaved } = await import("../lib/server/made.ts");
+test("a request sent through an app's wrapping is still read, a file named from the work folder counts, and the Gemini app's saved pictures show", async (t) => {
+  const { askOf, unwrap, geminiSaved, gaveOf } = await import("../lib/server/made.ts");
   const { whereIs } = await import("../lib/server/agents.ts");
   // The person's words sit inside an envelope when they were sent from a phone, a desktop app or another session.
   const wake = '<wake reason="mention"><project id="p"><thread ts="t"><message from="claude" id="a">Earlier answer</message><message trigger="true" from="human" trust="principal" author="Dana" id="b">make the launch poster &amp; a one-page plan</message></thread></project></wake>';
@@ -176,12 +176,31 @@ test("a request sent through an app's wrapping is still read, a file named from 
   const made = scanMade(now, [], sessions);
   assert.deepEqual(made.items.map((i: any) => [i.file, i.ai, i.why]).sort(), [["plan.md", "Claude Code", "make the launch poster and a one-page plan"], ["poster.png", "Claude Code", "make the launch poster and a one-page plan"]]);
 
+  // A file handed over with a tool made for sending files counts too, even when the closing words do not name it.
+  const film = path.join(dir, "renders", "teaser.mp4"), frame = path.join(dir, "renders", "frame-0001.png"); fs.writeFileSync(film, Buffer.alloc(20000, 1)); fs.writeFileSync(frame, png(800, 450));
+  const record = path.join(temp, "session.jsonl"), at = (ms: number) => new Date(now + ms).toISOString();
+  fs.writeFileSync(record, [
+    { type: "user", cwd: dir, timestamp: at(-4 * min), message: { role: "user", content: "render the teaser" } },
+    { type: "assistant", timestamp: at(-3 * min), message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", input: { command: "render" } }] } },
+    { type: "user", timestamp: at(-3 * min), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } },
+    { type: "assistant", timestamp: at(-2 * min), message: { role: "assistant", content: [{ type: "tool_use", name: "SendUserFile", input: { files: ["renders/teaser.mp4"] } }, { type: "tool_use", name: "mcp__chat__post_message", input: { text: "Here", attached_outputs: [{ kind: "link", ref: "https://example.com/x.png" }] } }] } },
+    { type: "assistant", timestamp: at(-1 * min), message: { role: "assistant", content: [{ type: "text", text: "The teaser is sent." }] } },
+  ].map((o) => JSON.stringify(o)).join("\n"));
+  const read = readTurns(record);
+  assert.deepEqual(read.turns.map((x) => [x.ask, x.steps, x.gave]), [["render the teaser", 3, ["renders/teaser.mp4"]]]);
+  assert.deepEqual(gaveOf({ message: { content: [{ type: "tool_use", name: "Write", input: { file_path: "notes.md" } }] } }), [], "writing a file is not handing it over");
+  const sent = [{ ai: "Claude Code", dir, start: now - 4 * min, end: now, ask: "render the teaser", turns: read.turns }];
+  assert.deepEqual(scanMade(now, [], sent).items.map((i: any) => [i.file, i.why]), [["teaser.mp4", "render the teaser"]], "the frame beside it stays a working file");
+
   // The Gemini app keeps nothing readable here: its pictures are known by the name it saves them under.
   const h = path.join(temp, "home"); fs.mkdirSync(path.join(h, "Downloads"), { recursive: true });
   fs.writeFileSync(path.join(h, "Downloads", "Gemini_Generated_Image_k2x9ab.png"), png(1024, 1024)); fs.writeFileSync(path.join(h, "Downloads", "holiday.png"), png(1024, 1024));
   assert.deepEqual(geminiSaved(now - 86400000, h).map((f) => [path.basename(f.path), f.type]), [["Gemini_Generated_Image_k2x9ab.png", "image"]]);
   assert.deepEqual(geminiSaved(now + 86400000, h), []);
   // The app is found by its name among the installed apps, and the command-line Gemini is a different thing.
+  // On Windows the app's folders are looked up from the computer's own settings, so the test points those at its pretend home.
+  const kept = [process.env.LOCALAPPDATA, process.env.APPDATA]; process.env.LOCALAPPDATA = path.join(h, "AppData", "Local"); process.env.APPDATA = path.join(h, "AppData", "Roaming");
+  t.after(() => { for (const [k, v] of [["LOCALAPPDATA", kept[0]], ["APPDATA", kept[1]]] as [string, string | undefined][]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
   assert.equal((await whereIs("gemini-app", h, [], [path.join(temp, "apps")])), null);
   fs.mkdirSync(path.join(temp, "apps", "Gemini.app"), { recursive: true });
   assert.equal((await whereIs("gemini-app", h, [], [path.join(temp, "apps")]))?.how, "app");

@@ -157,7 +157,7 @@ export function findRoots(since: number): Root[] {
 /* ---------- What a file was made for: the first request of the AI session that was open in its folder at the time ---------- */
 
 /** One request and what came back: when it was asked, when the AI finished, its closing words, and how many steps it took. */
-export type Turn = { start: number; end: number; ask: string; say: string; steps: number };
+export type Turn = { start: number; end: number; ask: string; say: string; steps: number; gave?: string[] };
 export type Session = { ai: string; dir: string; start: number; end: number; ask: string; turns?: Turn[] };
 const tidy = (t: string) => t.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\s+/g, " ").trim();
 /** True for text an app adds by itself around a request: settings, reminders, command wrappers. */
@@ -208,6 +208,18 @@ function stepsOf(o: any): number {
   if (Array.isArray(m.toolCalls)) return m.toolCalls.length;
   return /^(function_call|local_shell_call|custom_tool_call|tool_call)$/.test(String(m.type)) ? 1 : 0;
 }
+/** The files an AI handed to the person with a tool made for that: sending a file, publishing a page, attaching to a message.
+ *  Only the file names are taken. */
+export function gaveOf(o: any): string[] {
+  const m = o?.message && typeof o.message === "object" ? o.message : o;
+  if (!m || !Array.isArray(m.content)) return [];
+  const out: string[] = [], take = (v: any) => { if (typeof v === "string") { if (v.length < 600 && /\.[A-Za-z0-9]{2,5}$/.test(v) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) out.push(v); } else if (Array.isArray(v)) v.slice(0, 40).forEach(take); else if (v && typeof v === "object") take(v.path ?? v.file_path ?? v.ref ?? v.file); };
+  for (const x of m.content) {
+    if (!x || x.type !== "tool_use" || !x.input || typeof x.input !== "object" || !/senduserfile|send_file|present_files|artifact|post_message|share_file|attach/i.test(String(x.name))) continue;
+    for (const k of ["file_path", "file_paths", "path", "paths", "files", "attached_outputs", "attachments"]) take(x.input[k]);
+  }
+  return out;
+}
 /** Every request of one session with the AI's closing answer to it. What the AI did in between is counted, not kept. */
 export function readTurns(file: string, max = 48 * 1024 * 1024): { dir: string; turns: Turn[] } {
   const st = safe(() => fs.statSync(file), null as fs.Stats | null);
@@ -222,13 +234,14 @@ export function readTurns(file: string, max = 48 * 1024 * 1024): { dir: string; 
     }
     if (!cur) return;
     const say = sayOf(o); if (say) cur.say = say.slice(0, 4000);
+    const gave = gaveOf(o); if (gave.length) cur.gave = [...new Set([...(cur.gave || []), ...gave])].slice(0, 60);
     cur.steps += stepsOf(o); if (last > cur.end) cur.end = last;
   };
   const head = text.trimStart(), whole = head.startsWith("[") || (head.startsWith("{") && !/\}\s*\n\s*\{/.test(text.slice(0, 4000))) ? safe(() => JSON.parse(text), null as any) : null;
   if (whole) { const list = Array.isArray(whole) ? whole : whole.messages || whole.history || whole.turns || whole.items || [whole]; if (Array.isArray(list)) for (const o of list.slice(0, 20000)) look(o); }
   else for (const line of text.split("\n")) {
     // What a command printed back is never a request or an answer, and can be very long: it is passed over unread.
-    if (line.length < 2 || line.length > 400000 || line.includes('"tool_use_id"')) continue;
+    if (line.length < 2 || line.length > 400000 || (line.includes('"tool_use_id"') && !line.includes('"tool_use"'))) continue;
     const o = safe(() => JSON.parse(line), null as any); if (o) look(o);
   }
   const born = st ? Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs) : 0, end = st?.mtimeMs || last;
@@ -303,9 +316,9 @@ export function deliveredBy(file: string, at: number, sessions: Session[], h = h
     if (!s.turns) continue;
     const near = inside(s.dir, file);
     for (const t of s.turns) {
-      if (!t.say || t.start - 2 * 60000 > at) continue;
-      const said = low(t);
-      if (!(near ? said.includes(base) : said.includes(full) || (short && said.includes(short)))) continue;
+      if ((!t.say && !t.gave) || t.start - 2 * 60000 > at) continue;
+      const said = low(t), sent = !!t.gave && t.gave.some((g) => path.resolve(s.dir, g.split(/[\\/]/).join(path.sep)).toLowerCase().replace(/\\/g, "/") === full);
+      if (!sent && !(near ? said.includes(base) : said.includes(full) || (short && said.includes(short)))) continue;
       if (!best || t.start > best.t.start) best = { s, t };
     }
   }
@@ -315,7 +328,9 @@ export function deliveredBy(file: string, at: number, sessions: Session[], h = h
 export function namedPaths(sessions: Session[], since: number, h = home()): string[] {
   const out = new Set<string>();
   for (const s of sessions) for (const t of s.turns || []) {
-    if (!t.say || t.end < since) continue;
+    if (t.end < since) continue;
+    if (s.dir) for (const g of t.gave || []) if (out.size < 2000) out.add(path.resolve(s.dir, g.split(/[\\/]/).join(path.sep)));
+    if (!t.say) continue;
     for (const m of t.say.matchAll(/(?<![\w.\-~:\\/])(?:~|[A-Za-z]:)?[\\/][^\s`'"<>|*)\]]+\.[A-Za-z0-9]{2,5}/g)) {
       let p = m[0].replace(/[.,;:]+$/, ""); if (p.startsWith("~")) p = path.join(h, p.slice(1));
       if (path.isAbsolute(p) && out.size < 2000) out.add(path.resolve(p));
@@ -441,7 +456,7 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
   // With the requests read, only what an AI handed over in a closing answer is listed. Everything else it saved was working material.
   const final = sessions.some((x) => x.turns), ownDirs = new Set(roots.filter((r) => r.own).map((r) => r.dir));
   let working = 0;
-  const handed = (hit: { s: Session; t: Turn }) => ({ why: firstLine(hit.t.ask), prompt: hit.t.ask, said: hit.t.say.slice(0, 700), sid: sidOf(hit.s, hit.t), sFrom: hit.t.start, sTo: hit.t.end, steps: hit.t.steps, how: "named" });
+  const handed = (hit: { s: Session; t: Turn }) => ({ why: firstLine(hit.t.ask), prompt: hit.t.ask, said: hit.t.say.slice(0, 700) || (hit.t.gave ? "Sent as a file." : ""), sid: sidOf(hit.s, hit.t), sFrom: hit.t.start, sTo: hit.t.end, steps: hit.t.steps, how: "named" });
   const byDir = new Map<string, Root[]>();
   for (const r of roots) byDir.set(r.dir, [...(byDir.get(r.dir) || []), r]);
   // A folder inside another found folder is listed once, under the deeper one.

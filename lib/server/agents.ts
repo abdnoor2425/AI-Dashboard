@@ -323,6 +323,7 @@ function sub(a: Agent, installed: boolean, connected: boolean) {
   if (!installed) return `${a.maker === "Anysphere" ? "" : `By ${a.maker}. `}Not installed on this computer.`;
   if (a.id === "claude-app") return connected ? "Restart the Claude app, then ask about your dashboard in any chat." : "Ask about your dashboard in any Claude chat.";
   if (a.id === "cursor") return "Ask about your dashboard in Cursor's chat.";
+  if (a.id === "gemini-app") return "By Google. What you save from it shows in AI made.";
   if (a.id === "grok") return "By xAI. Answers in the dashboard and runs the Decision Room.";
   if (a.id === "hermes") return "By Nous Research. Answers in the dashboard and runs the Decision Room.";
   if (a.id === "muse") return "By Meta. Answers in the dashboard and runs the Decision Room.";
