@@ -11,6 +11,11 @@ export function edition(root = process.cwd(), env: string | undefined = process.
   try { return JSON.parse(fs.readFileSync(path.join(root, "edition.json"), "utf8")).edition === "simple" ? "simple" : "standard"; } catch { return "standard"; }
 }
 
+/** The video site this edition's Reviews button opens, when edition.json names one. It wins over the connected site's own address. */
+export function editionSite(root = process.cwd()): string {
+  try { const u = String(JSON.parse(fs.readFileSync(path.join(root, "edition.json"), "utf8")).reviews || ""); return /^https:\/\//i.test(u) ? u : ""; } catch { return ""; }
+}
+
 /** The apps the simple edition opens. With the connected Google account known, Google opens in that account. */
 export function appLinks(email = "", reviews = "") {
   const who = email ? "?authuser=" + encodeURIComponent(email) : "";

@@ -9,6 +9,7 @@ IC.tasks='<rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M8.5 12.5l
 IC.search='<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5M8.5 13v-2M11 13V8.5M13.5 13v-3"/>';
 const sxL=()=>Object.assign({gmail:'https://mail.google.com/',linear:'https://linear.app/',console:'https://search.google.com/search-console',reviews:''},BOOT.links||{});
 const sxOut=(href,label,cls)=>`<a class="btn ${cls||''}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${label}${ic('out')}</a>`;
+const sxSite=u=>`<a class="btn" href="${esc(u)}" target="_blank" rel="noopener noreferrer" data-rvlive>Open the video site${ic('out')}</a>`;
 const sxN=(n,one,many)=>`${fmt(n)} ${n===1?one:many}`;
 /* Visitors across every connected website: the last seven days, and the seven before them. */
 const sxVis=()=>D.ga.state==='ok'&&D.ga.sites.length?[sum(D.ga.sites.map(s=>sum((s.v||[]).slice(-7)))),sum(D.ga.sites.map(s=>sum((s.v||[]).slice(-14,-7))))]:null;
@@ -34,9 +35,9 @@ function sxGoals(){const G=D.goals;if(!G.total)return sxTile('','Goals','#goals'
   return sxTile('','Goals','#goals',sxBig(fmt(G.onTrack||0),'of '+fmt(G.total)+' on track',wk&&wk.head?'This '+String(wk.k||'week').toLowerCase()+': '+esc(wk.head):''))}
 function sxMade(){const m=D.made;if(m.state!=='ok')return sxTile('','AI made','#made',sxOff(m.state==='empty'?'Nothing new':'No AI found yet',m.state==='empty'?'Your AIs saved nothing in the last 14 days.':'Scan for AI to list what they made.'));
   return sxTile('','AI made','#made',sxBig(fmt(m.total),'',`${m.total===1?'thing':'things'} your AIs made in 14 days`)+`<p class="sx-s">${(m.ais||[]).slice(0,3).map(a=>`${esc(a[0])} ${a[1]}`).join(' &nbsp;·&nbsp; ')}</p>`)}
-function sxReviews(L){const r=sxRv,site=(r&&r.site&&r.site.live)||L.reviews;
+function sxReviews(L){const r=sxRv,site=L.reviews||(r&&r.site&&r.site.live);
   if(!r)return sxTile('w6','Reviews','#reviews',sxBig('Videos','','Watch the cuts made for you and ask for changes.'),(site?sxOut(site,'Open the video site'):'')+`<a class="btn line" href="#reviews">Review the cuts</a>`);
-  if(r.state!=='ok')return sxTile('w6','Reviews','#reviews',sxOff(r.state==='loading'?'Getting your videos':'Not connected',r.state==='loading'?'The cuts are being brought in.':'Paste the link of your video site once.'),`<a class="btn line" href="#reviews">Open Reviews</a>`);
+  if(r.state!=='ok')return sxTile('w6','Reviews','#reviews',sxOff(r.state==='loading'?'Getting your videos':'Not connected',r.state==='loading'?'The cuts are being brought in.':'Paste the link of your video site once.'),(site?sxOut(site,'Open the video site'):'')+`<a class="btn line" href="#reviews">Open Reviews</a>`);
   const n=r.cuts.length,w=(r.publish&&r.publish.waiting)||0,open=(r.requests||[]).filter(q=>q.status==='ready').length;
   return sxTile('w6','Reviews','#reviews',sxBig(fmt(n),n===1?'cut to watch':'cuts to watch',[open?sxN(open,'change is','changes are')+' ready to look at':'',w?sxN(w,'approved cut is','approved cuts are')+' not online yet':''].filter(Boolean).join(' &nbsp;·&nbsp; ')||'Pause where something should change and say so.'),
     (site?sxOut(site,'Open the video site'):'')+`<a class="btn line" href="#reviews">Review the cuts</a>`)}

@@ -895,7 +895,7 @@ a.rv-card:hover{transform:translateY(-3px)}.rv-card.off{opacity:.7}
 .sx-s{font-size:13.5px;line-height:1.45;color:var(--text-2);margin:9px 0 0}
 .sx-off{font:500 24px/1.1 var(--sans);letter-spacing:-.04em;margin-top:24px;color:var(--text-2)}
 .sx-acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:auto;padding-top:20px}
-.sx-acts .btn svg,.sx-app .btn svg,.rv-open svg,[data-rvsite] svg{width:15px;height:15px;margin-right:-4px}
+.sx-acts .btn svg,.sx-app .btn svg,.rv-open svg,[data-rvlive] svg{width:15px;height:15px;margin-right:-4px}
 .sx-news{margin-top:12px;display:flex;flex-direction:column}
 .sx-news a{display:flex;flex-direction:column;gap:5px;padding:13px 0;border-top:1px solid var(--line)}.sx-news a:first-child{border-top:0}
 .sx-news b{font-weight:500;font-size:15px;line-height:1.35;letter-spacing:-.015em}.sx-news a:hover b{color:var(--gold)}
