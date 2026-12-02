@@ -25,6 +25,10 @@ function computer(t: any) {
 test("the check lists only what is safe or clearly unused, and never keys, cloud folders, the dashboard or work in use", async (t) => {
   const c = computer(t), { put, age, w, now, home } = c;
   put("old-scratch.bin", 2, 5, c.tmp); put("fresh-scratch.bin", 2, 0, c.tmp);
+  // Old folders in the temporary folder that hold someone's work: a database, a film, an AI's sessions. None is scratch.
+  put("leads-pg-81/PG_VERSION", 0.01, 30, c.tmp); put("leads-pg-81/base/1/2600", 3, 30, c.tmp); age("leads-pg-81", 30, c.tmp);
+  put("phone-review/take.mov", 4, 30, c.tmp); age("phone-review", 30, c.tmp);
+  put("claude/session-1/notes.bin", 2, 30, c.tmp); age("claude", 30, c.tmp);
   put(".npm/_cacache/a/b.tgz", 3, 1);
   // A project nobody touched for four months, one quiet for six weeks, one in use, one an AI works in, and one in a cloud folder.
   put("work/old-site/package.json", 0.01, 120); put("work/old-site/src/app.js", 2, 120); put("work/old-site/node_modules/x/i.js", 4, 120); age("work/old-site", 120);
@@ -42,7 +46,8 @@ test("the check lists only what is safe or clearly unused, and never keys, cloud
     ["temp", "Temporary files", "safe", "delete"],
   ].sort());
   assert.equal(r.items[0].group, "safe", "what is safe comes first");
-  assert.equal(r.items.find((x) => x.kind === "temp")!.bytes, 2 * MB, "a temporary file touched today is not counted");
+  assert.equal(r.items.find((x) => x.kind === "temp")!.bytes, 2 * MB, "a temporary file touched today is not counted, and neither is a folder holding work");
+  assert.deepEqual(r.items.find((x) => x.kind === "temp")!.parts!.map((p) => path.basename(p)), ["old-scratch.bin"]);
   assert.ok(r.items.find((x) => x.kind === "project")!.bytes >= 6 * MB);
   // The names that are never offered, wherever they sit.
   for (const n of [".ssh", "OneDrive - Reyes Studio", "Dropbox", "Backups", "id_rsa", ".env", ".env.local", "client.pem", "vault.kdbx", "Google Drive"]) assert.ok(guardedName(n), n);

@@ -413,12 +413,18 @@ function reads(w: string) {
   const v = (w.match(/[aeiou]/gi) || []).length / w.length;
   return v >= 0.2 && v <= 0.8;
 }
+const LEAD = /^(please|pls|kindly|can you|could you|would you|i want you to|i need you to|i want|i need|lets|let's|now|ok|okay|hey|hi|hello|also|and|then|so|but)[,\s]+/i;
+const FILLER = /^(amazing|great|good|nice|perfect|awesome|cool|thanks|thank|you|yes|yeah|yep|no|nope|ok|okay|fine|wow|love|it|looks|look|excellent|brilliant|done|sure|right|alright|well|super|fantastic|beautiful|lovely|wonderful|this|that|is|was|so|very|really|much|job|work|one|again|hmm|hm|oh|ah|man|bro|bruh|lol|seems|its|it's|thats|that's|a|the|)$/i;
 /** What a request is about, in a few words, to name a thing that has no name of its own. */
 export function topicOf(ask: string) {
   let t = String(ask || "").replace(/\s+/g, " ").trim();
-  for (let i = 0; i < 3; i++) t = t.replace(/^(please|pls|kindly|can you|could you|would you|i want you to|i need you to|i want|i need|lets|let's|now|ok|okay|hey|hi|hello|also|and|then|so)[,\s]+/i, "");
-  t = t.replace(/^(make|create|generate|draw|design|write|build|render|produce|prepare|draft|give me|show me|get me|do|add|put together)\s+(me\s+|us\s+)?((a|an|the|some|my|our|one|two|three|\d+)\s+)?/i, "");
-  t = (t.split(/[.!?;:\n]|, | - /)[0] || "").trim().split(" ").slice(0, 8).join(" ");
+  // The first part that says something: "amazing, now make a poster for the launch" is about the poster.
+  const parts = t.split(/[.!?;:\n]|, | - /).map((c) => {
+    let x = c.trim();
+    for (let i = 0; i < 3; i++) x = x.replace(LEAD, "");
+    return x.replace(/^(make|create|generate|draw|design|write|build|render|produce|prepare|draft|give me|show me|get me|do|add|put together)\s+(me\s+|us\s+)?((a|an|the|some|my|our|one|two|three|\d+)\s+)?/i, "").trim();
+  });
+  t = (parts.find((c) => c.length >= 4 && c.split(" ").some((x) => !FILLER.test(x.replace(/[^a-z']/gi, "")))) || "").split(" ").slice(0, 8).join(" ");
   if (t.length > 64) t = t.slice(0, 64).replace(/\s+\S*$/, "");
   for (let i = 0; i < 4; i++) t = t.replace(/[\s,]+(for|the|a|an|of|and|to|in|with|on|at|from|that|which|so|or|by)$/i, "");
   return t.replace(/[\s,]+$/, "").length < 4 ? "" : t.charAt(0).toUpperCase() + t.slice(1);
@@ -500,7 +506,15 @@ export function factsOf(file: string, type: string, size: number) {
   return out;
 }
 
-const pretty = (dir: string) => { const n = path.basename(dir).replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim(); return n ? n.charAt(0).toUpperCase() + n.slice(1) : dir; };
+/** True when a folder name is a code and not a name: "V0001", a session id, a row of numbers. */
+const codeName = (n: string) => /^[0-9a-f]{8}([-_ ][0-9a-f]{4}){3}[-_ ][0-9a-f]{12}$/i.test(n.trim()) || !n.split(/[^A-Za-z0-9]+/).some((x) => /^[A-Za-z]{2,}$/.test(x));
+/** A folder's name as a person would say it. A folder named with a code takes the name of the folder it sits in. */
+export const pretty = (dir: string) => {
+  let d = dir;
+  for (let i = 0; i < 3 && codeName(path.basename(d)); i++) { const up = path.dirname(d); if (up === d || path.resolve(up) === path.resolve(home()) || !path.basename(up)) { d = dir; break; } d = up; }
+  if (codeName(path.basename(d))) d = dir;
+  const n = path.basename(d).replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim(); return n ? n.charAt(0).toUpperCase() + n.slice(1) : dir;
+};
 
 /** The whole look: find the folders and list what was made. A thing a person would open (a picture, a video, a document, a web page)
  *  is one item, with a readable name and what it was made for. Code is not listed file by file: each project gets one line. */

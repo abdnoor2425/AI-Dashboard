@@ -225,6 +225,13 @@ test("AI made: a codeword name is replaced by what was asked for, a project sear
   assert.deepEqual(titleFor("/x/ayjjejkjndwy.png", "image", "Platewise"), { title: "Picture for Platewise", topic: false });
   assert.equal(topicOf("can you create a 30 second teaser video for Northline and"), "30 second teaser video for Northline");
   assert.equal(topicOf("ok"), "");
+  assert.equal(topicOf("amazing, now make a poster for the Fernway launch"), "Poster for the Fernway launch");
+  assert.equal(topicOf("Great work! Looks good. Can you build the pricing page next"), "Pricing page next");
+  assert.equal(topicOf("perfect, thanks"), "");
+  const { pretty } = await import("../lib/server/made.ts");
+  assert.equal(pretty("/w/Northline film/V0001"), "Northline film");
+  assert.equal(pretty("/w/Storyboards/01a2071a-6cba-7a81-ad29-f97e189d07ed"), "Storyboards");
+  assert.equal(pretty("/w/q4-launch"), "Q4 launch");
 
   // Two pictures a Codex request saved in its own outputs folder, under code names, far from the project it was asked in.
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "aid-names-")), now = Date.now();

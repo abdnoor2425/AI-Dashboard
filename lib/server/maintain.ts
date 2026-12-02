@@ -130,6 +130,28 @@ const INSTALLER = /\.(exe|msi|msix|dmg|pkg|iso|deb|rpm|appimage)$/i;
 const gb = (n: number) => n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(n / 1048576)) + " MB";
 const ago = (at: number, now: number) => { const d = Math.floor((now - at) / DAY); return d >= 365 ? "over a year" : d >= 60 ? Math.floor(d / 30) + " months" : d + " days"; };
 
+/* A temporary folder is scratch only when nothing in it reads as someone's work. */
+const WORK_FILE = /\.(sqlite3?|db|mdb|accdb|duckdb|jpe?g|png|gif|webp|heic|tiff?|psd|ai|svg|mp4|mov|mkv|avi|webm|m4v|mp3|wav|m4a|flac|aac|pdf|docx?|xlsx?|pptx?|csv|md|rtf|pages|numbers|key|odt|ods|blend|fig|sketch|zip|7z|rar)$/i;
+const WORK_NAME = /^(PG_VERSION|\.git|package\.json|pyproject\.toml|requirements\.txt|Cargo\.toml|go\.mod|CLAUDE\.md|AGENTS\.md)$/;
+const AI_NAME = /^\.?(claude|codex|gemini|cursor|chatgpt|openai|anthropic|grok|copilot|windsurf|aider)([-_. ]|$)/i;
+/** True when a piece of the temporary folder holds a database, a project, a document, a picture, a film or an AI's work,
+ *  or is too large to know. Such a piece is never offered. Names only: nothing is opened. */
+export function holdsWork(p: string, isDir: boolean): boolean {
+  const top = path.basename(p);
+  if (AI_NAME.test(top) || guardedName(top)) return true;
+  if (!isDir) return WORK_FILE.test(top);
+  const stack: [string, number][] = [[p, 0]]; let seen = 0;
+  while (stack.length) {
+    const [cur, depth] = stack.pop()!;
+    for (const d of ls(cur)) {
+      if (++seen > 60000) return true;
+      if (WORK_NAME.test(d.name) || guardedName(d.name) || (!d.isDirectory() && WORK_FILE.test(d.name))) return true;
+      if (d.isDirectory() && !d.isSymbolicLink()) { if (depth >= 12) return true; stack.push([path.join(cur, d.name), depth + 1]); }
+    }
+  }
+  return false;
+}
+
 /** The whole look. `recent` are folders an AI or the owner worked in lately: they are never called unused. */
 export async function scanComputer(now: number, w: Where = here(), recent: string[] = [], maxMs = 40000): Promise<Report> {
   const began = Date.now(), b: Budget = { left: 900000, until: began + maxMs, cut: false }, items: Found[] = [];
@@ -142,11 +164,13 @@ export async function scanComputer(now: number, w: Where = here(), recent: strin
     for (const d of ls(w.tmp)) {
       const p = path.join(w.tmp, d.name), st = lst(p);
       if (!st || st.isSymbolicLink() || w.own.some((o) => within(p, o) || within(o, p))) continue;
+      if (recent.some((r) => within(p, path.resolve(r)) || within(path.resolve(r), p))) continue; // an AI or the owner worked here lately
+      if (holdsWork(p, st.isDirectory())) continue; // someone's work, not scratch
       const m = st.isDirectory() ? await measureSlow(p, b) : { bytes: st.size, files: 1, at: st.mtimeMs };
       if (Math.max(m.at, st.mtimeMs) > now - 3 * DAY) continue; // still in use, or may be
       bytes += m.bytes; files += m.files; if (parts.length < 4000) parts.push(p);
     }
-    if (parts.length) add({ kind: "temp", group: "safe", name: "Temporary files", path: w.tmp, bytes, files, at: 0, how: "delete", parts, why: "Scratch files programs left behind. Only the ones nothing has touched for three days." });
+    if (parts.length) add({ kind: "temp", group: "safe", name: "Temporary files", path: w.tmp, bytes, files, at: 0, how: "delete", parts, why: "Scratch files programs left behind. Only the ones nothing has touched for three days. A folder holding a database, a project, documents, pictures, films or an AI's work is left alone." });
   }
   // 2. Download caches, each a known folder.
   for (const c of cachePlaces(w)) {
@@ -277,6 +301,7 @@ export async function freeUp(report: Report | null, ids: string[], now: number, 
       for (const p of f.parts || []) {
         const st = lst(p);
         if (!st || st.isSymbolicLink() || !within(f.path, p) || path.resolve(p) === path.resolve(f.path) || st.mtimeMs > limit) continue;
+        if (f.kind === "temp" && holdsWork(p, st.isDirectory())) continue;
         const size = st.isDirectory() ? measure(p, { left: 100000, until: Date.now() + 4000, cut: false }) : { bytes: st.size, at: st.mtimeMs };
         if (size.at > limit) continue;
         if (clear(p)) { gone++; bytes += size.bytes; }
