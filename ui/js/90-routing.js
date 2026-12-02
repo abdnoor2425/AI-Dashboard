@@ -8,11 +8,14 @@ let here='overview';
 function markNav(){$$('#nav a').forEach(a=>a.dataset.p===(UNDER[here]||here)?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'))}
 function route(){if(SETUP){$$('.page').forEach(s=>s.hidden=s.id!=='p-setup');document.body.classList.add('is-setup');$('#ask').hidden=true;return}
   const raw=(location.hash||'#overview').slice(1).split('?')[0].split('/');
-  const kept=KEPT[raw[0]]||(raw[0]==='brain'&&raw[1]==='edit'?'Second Brain':'');
-  const page=kept?'x':NAMES[raw[0]]?raw[0]:'overview';here=kept?raw[0]:page;
+  const sx=SIMPLE&&SXP[raw[0]]||'';
+  const kept=sx?'':KEPT[raw[0]]||(raw[0]==='brain'&&raw[1]==='edit'?'Second Brain':'');
+  const page=sx?'simple':kept?'x':NAMES[raw[0]]?raw[0]:'overview';here=kept||sx?raw[0]:page;
+  if(SIMPLE&&page==='overview')sxWhich(raw[1]);
   if(page==='overview'&&(raw[1]==='sites'||raw[1]==='clients')&&raw[1]!==mode)setMode(raw[1]);
   $$('.page').forEach(s=>s.hidden=s.id!=='p-'+page);
-  markNav();$('#crumb').textContent=kept||NAMES[page];
+  if(sx)sxPage(raw[0]);
+  markNav();$('#crumb').textContent=sx||kept||NAMES[page];
   $('#ask').hidden=page!=='made';$('#tmenu').hidden=true;document.body.classList.toggle('is-brain',page==='brain');
   document.body.classList.remove('nav-open');scrollTo(0,0);if(page!=='overview'&&playing)stopBrief();
   if(page==='made'&&fontsDone)buildRing();if(page==='money')drawMoney();if(page==='overview'&&fontsDone)drawRev();if(page==='brain')brainInit();if(page==='maintain')maintainInit();if(page==='reviews')reviewsInit(raw[1]);else reviewsLeave();if(page==='room')dRoute(raw[1],raw[2]);else dStop();
@@ -34,7 +37,7 @@ if(matchMedia('(hover:hover)').matches&&!reduce){let cur=null;document.addEventL
 
 window.__pv={look:(k,user)=>setLook(LOOKS[k]?k:look,!!user),toast,boot:b=>{if(SETUP)return;BOOT=b||BOOT;drawNav();refresh()},refresh:()=>refresh(),mode:setMode,site:x=>{site=x;drawDeck()},client:openClient,connect:connectClient,detail:openDetail,gx:setGx,scan:scanSet,run:runScan,shape:setShape,card:k=>showCard(ovCard(k)),area:setArea,fold:openFold,file:openFile,still:()=>{still=true;onScroll()},brain:B,dr:{s:DR,get ds(){return DS},render:dRender,skip:dSkip,folders:dFolders,report:dReport,shared:dShared,ev:dEvCard}};
 /* everything that is drawn from the bundle, drawn again when the bundle changes */
-function remount(){drawNav();mountOverview();mountGoals();mountMoney();if(fontsDone)mountMade();askWho();if(typeof brainFresh==='function')brainFresh();if(!$('#p-money').hidden)drawMoney();onScroll()}
+function remount(){drawNav();mountOverview();if(SIMPLE&&!$('#p-simple').hidden)sxPage(here);mountGoals();mountMoney();if(fontsDone)mountMade();askWho();if(typeof brainFresh==='function')brainFresh();if(!$('#p-money').hidden)drawMoney();onScroll()}
 /* the ask bar under AI made: the question goes to the AI linked on this computer, with the numbers already on screen */
 function askWho(){$('#askWho').textContent=D.ai&&D.ai.name?D.ai.name+' · your plan':'Simple rules · no AI linked'}
 function askNow(){const q=$('#askInput').value.trim();if(q.length<3)return;const b=$('#askGo');b.disabled=true;b.textContent='Asking';
