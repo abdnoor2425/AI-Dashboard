@@ -1,0 +1,47 @@
+name: Keep the sam edition up to date
+
+# The "sam" branch is the same dashboard as main with one difference: edition.json says "simple".
+# Every change that lands on main is merged into sam here, tested, and pushed, so sam never falls behind.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-sam
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: sam
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Merge main into sam
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git merge --no-edit origin/main
+      - name: The edition is still the simple one
+        run: node -e "if(require('./edition.json').edition!=='simple'){console.error('edition.json on sam must say simple');process.exit(1)}"
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: Type check
+        run: node_modules/.bin/tsc --noEmit --incremental false
+      - name: Build
+        run: npm run build
+      - name: Publish the updated sam edition
+        run: git push origin HEAD:sam

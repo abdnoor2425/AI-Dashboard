@@ -226,7 +226,7 @@ function drawGx(t,dt){const cv=$('#gxCv');if(!cv)return;const rc=cv.getBoundingC
   $$('#gxStage .gx-tag').forEach(el=>{const g=+el.dataset.g,p=heads[g],dx=p[0]-cx,dy=p[1]-cy,L=Math.hypot(dx,dy)||1;el.style.transform=`translate(${clamp(p[0]+dx/L*30,48,rc.width-48).toFixed(1)}px,${clamp(p[1]+dy/L*24,16,rc.height-16).toFixed(1)}px) translate(-50%,-50%)`;el.style.opacity=ez*(g===gxF?1:.6)});
   const tg=GOALS[gxF].p*ez;gxShow=calm?tg:gxShow+(tg-gxShow)*Math.min(1,dt*6);const el=$('#gxMid b'),tx=Math.round(gxShow)+'%';if(el&&el.textContent!==tx)el.textContent=tx}
 
-function mountOverview(){stopBrief();$('#ov').innerHTML=OV();drawDeck();gxNext=0;if($('#gxCv'))setGx(gxF);showBrief(0);mountNews();fillMade();tick();onScroll();if(reduce)frame(0)}
+function mountOverview(){stopBrief();if(SIMPLE&&!sxFull){sxOverview();return}$('#ov').innerHTML=(SIMPLE?sxBack():'')+OV();drawDeck();gxNext=0;if($('#gxCv'))setGx(gxF);showBrief(0);mountNews();fillMade();tick();onScroll();if(reduce)frame(0)}
 function setMode(m){mode=m;drawDeck()}
 function openClient(i){csel=i;const c=FOUND[i];$('#csM').textContent=c.m;$('#csM').style.setProperty('--glow',GLOW[c.c]);$('#csT').textContent='Connect '+c.n;
   const rows=c.src.map(s=>[(SRCK[s[0]]||['Found','spark'])[0],(SRCK[s[0]]||['Found','spark'])[1],s[0]+' · '+s[1]]);

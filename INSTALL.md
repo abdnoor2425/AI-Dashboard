@@ -44,14 +44,30 @@ When Google shows "Google hasn't verified this app", they click **Advanced**, th
 
 ## Updating it later
 
-In the AI-Dashboard folder:
+When the person says "update AI-Dashboard", run this in the AI-Dashboard folder:
 
 ```bash
-git pull
-npm install
-npm run build
-npm run setup -- --restart
+npm run update
 ```
+
+It downloads the newest version of the edition this copy already is, builds it and restarts the app. Everything the person saved stays, because the `.keystone` folder is never touched. If it stops and reports a problem, read what it says, fix that, and run it again. Never delete `.keystone`.
+
+## Editions
+
+There are two editions of the same dashboard. Use the standard one unless the person asks for the other by name.
+
+| Edition | Branch | What is different |
+| --- | --- | --- |
+| Standard | `main` | Nothing. This is the dashboard everyone gets. |
+| Sam's simple edition | `sam` | Overview is one calm screen. Needs you opens Gmail and Linear, and Website opens Google Search Console. Every other page is the same. |
+
+The `sam` branch always holds the newest version: every change to `main` is merged into it automatically.
+
+- **Install Sam's simple edition:** in step 2, download with `git clone --branch sam https://github.com/abdnoor2425/AI-Dashboard.git`. Everything else is the same.
+- **Move a copy that is already installed to it:** run `npm run update -- sam` in the AI-Dashboard folder. The person's data stays.
+- **Move back to the standard one:** run `npm run update -- main`.
+
+A copy stays on its edition. `npm run update` with nothing after it never changes the edition. If a file named `EDITION.md` is in the folder, read it first: it says which edition this copy is.
 
 ## Other commands
 

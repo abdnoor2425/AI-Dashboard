@@ -258,7 +258,9 @@ export function AppShell({ shell, children }: { shell: string; children: React.R
   if (firstRun) return <App.Provider value={ctx as any}><div id="obs" dangerouslySetInnerHTML={html} suppressHydrationWarning /></App.Provider>;
 
   const sub = pathname.replace(/^\/+/, "").split("/")[1] || "";
-  const legacyPage = page === "brain" && sub === "edit" ? "second-brain" : LEGACY[page] ? page : null;
+  // In the simple edition Needs you and Website are link buttons drawn by ui/js, so their own views are not mounted.
+  const swapped = (boot as any).edition === "simple" && (page === "attention" || page === "website");
+  const legacyPage = swapped ? null : page === "brain" && sub === "edit" ? "second-brain" : LEGACY[page] ? page : null;
   const View = legacyPage ? (legacyPage === "more" ? MorePages : VIEWS[legacyPage]) : null;
   return (
     <App.Provider value={ctx as any}>
