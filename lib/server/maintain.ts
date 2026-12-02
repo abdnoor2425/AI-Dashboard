@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 
 const DAY = 86400000;
-export type Kind = "temp" | "cache" | "crash" | "rebuild" | "project" | "download" | "bin";
+export type Kind = "temp" | "cache" | "crash" | "rebuild" | "project" | "download" | "bin" | "replaced";
 export type Found = {
   id: string; kind: Kind; group: "safe" | "yours"; name: string; path: string; bytes: number; files: number; at: number;
   why: string; how: "delete" | "bin" | "empty"; parts?: string[];
@@ -265,6 +265,7 @@ export function stillFits(f: Found, w: Where, now: number): string {
   const st = lst(f.path);
   if (!st) return "It is already gone.";
   if (st.isSymbolicLink()) return "It is a link to somewhere else.";
+  if (f.kind === "replaced") return st.isDirectory() && w.own.some((o) => { const keep = path.join(o, "reviews", "old"); return within(keep, f.path) && path.resolve(keep) !== path.resolve(f.path); }) ? "" : "It is not a replaced version the dashboard kept.";
   if (f.kind !== "temp" && f.kind !== "cache" && f.kind !== "crash" && f.kind !== "bin" && guarded(f.path, w)) return "It is in a place the dashboard never touches.";
   if (f.kind === "temp" && path.resolve(f.path) !== path.resolve(w.tmp)) return "It is not the temporary folder.";
   if (f.kind === "cache" && !cachePlaces(w).some((c) => path.resolve(c.dir) === path.resolve(f.path))) return "It is not a known cache folder.";
@@ -322,6 +323,9 @@ export async function freeUp(report: Report | null, ids: string[], now: number, 
   return { ok: true, done, left, cleared: done.reduce((s, d) => s + d.bytes, 0), binned, measured: Math.max(0, after - before), at: now };
 }
 
+/** A row for what an approved review version replaced. It is the owner's call, and it goes to the bin. */
+export const replacedRow = (x: { path: string; name: string; bytes: number; files: number; at: number }): Found => ({ id: idOf("replaced", x.path), kind: "replaced", group: "yours", name: x.name, path: x.path, bytes: x.bytes, files: x.files, at: x.at, how: "bin", why: "The version this cut had before the change you approved on Reviews. The new version is the one in use." });
+
 /* ---------- What the dashboard remembers: the last look and the clean-ups, in one small file ---------- */
 
 type Kept = { report: Report | null; log: { at: number; cleared: number; binned: number; items: number; names: string[] }[] };
@@ -332,7 +336,7 @@ export function writeKept(home: string, k: Kept) { fs.mkdirSync(home, { recursiv
 let busy: Promise<Kept> | null = null;
 export const looking = () => !!busy;
 /** One look at a time. The result replaces the last one; the record of clean-ups is kept. */
-export function lookNow(home: string, now: number, recent: string[] = [], w: Where = here()): Promise<Kept> {
+export function lookNow(home: string, now: number, recent: string[] = [], w: Where = here(), more: Found[] = []): Promise<Kept> {
   if (busy) return busy;
   busy = (async () => {
     const report = await scanComputer(now, w, recent);
@@ -340,6 +344,7 @@ export function lookNow(home: string, now: number, recent: string[] = [], w: Whe
       const bin = await winBin().catch(() => ({ bytes: 0, files: 0 }));
       if (bin.bytes >= 1048576) report.items.push({ id: idOf("bin", "Recycle Bin"), kind: "bin", group: "yours", name: "Recycle Bin", path: "Recycle Bin", bytes: bin.bytes, files: bin.files, at: 0, how: "empty", why: "Things you already threw away. Emptying it removes them for good." });
     }
+    for (const f of more) if (!report.items.some((x) => x.id === f.id)) report.items.push(f);
     const k = readKept(home); k.report = report; writeKept(home, k);
     return k;
   })().finally(() => { busy = null; });

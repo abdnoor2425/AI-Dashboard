@@ -17,7 +17,8 @@ import { ensureFolder, readPostPic, readSocial, refreshSocial, saveUpload } from
 import { FILE_HELP } from "@/lib/social-file";
 import { addByHand, connectAgent, disconnectAgent, listAgents, scanReport } from "@/lib/server/agents";
 import { brainSummary, dropBrain, getBrain } from "@/lib/server/brain";
-import { freeUp, lookNow, looking, maintainView, readKept, writeKept } from "@/lib/server/maintain";
+import { freeUp, lookNow, looking, maintainView, readKept, replacedRow, writeKept } from "@/lib/server/maintain";
+import * as reviews from "@/lib/server/reviews";
 
 import { requireWorkOSLauncher } from "@/lib/workos/launcher-only";
 // The owner's choice about AI sending, written where the MCP server can read it without calling the dashboard.
@@ -37,15 +38,23 @@ const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 /* ---------- Computer maintenance: a look once a day, by itself. It only reads names and sizes, and never removes anything. ---------- */
 const KEEP_HOME = () => process.env.KEYSTONE_HOME || path.join(process.cwd(), ".keystone");
 /** Folders that are in use: where an AI worked in the last 90 days, and everything in the Second Brain. They are never called unused. */
+/** What approved review versions replaced: rows for the maintenance list. */
+const keptOld = () => { try { return reviews.replaced(KEEP_HOME()).map(replacedRow); } catch { return []; } };
+/** Approved review versions join what the AIs made. */
+function addReviewsToMade(ws: any) {
+  if (!ws.made?.items) return;
+  try { for (const it of reviews.madeItems(KEEP_HOME())) { const at = ws.made.items.findIndex((x: any) => x.id === it.id); if (at >= 0) ws.made.items[at] = it; else ws.made.items.push(it); } } catch { /* none */ }
+}
 function inUse(wsId: string, now: number): string[] {
   const out: string[] = [];
   try { for (const r of findRoots(now - 90 * 86400000)) out.push(r.dir); } catch { /* none found */ }
   try { for (const s of getBrain(wsId).sources as any[]) if (s.path) out.push(s.path); } catch { /* no Second Brain yet */ }
+  try { const site = reviews.readStore(KEEP_HOME()).dir; if (site) out.push(site); } catch { /* no review site */ }
   return out;
 }
 let careTimer: ReturnType<typeof setInterval> | null = null;
 function careDaily(wsId: string) {
-  const due = () => { const k = readKept(KEEP_HOME()); if (!looking() && (!k.report || Date.now() - k.report.when >= 86400000)) lookNow(KEEP_HOME(), Date.now(), inUse(wsId, Date.now())).catch(() => {}); };
+  const due = () => { const k = readKept(KEEP_HOME()); if (!looking() && (!k.report || Date.now() - k.report.when >= 86400000)) lookNow(KEEP_HOME(), Date.now(), inUse(wsId, Date.now()), undefined, keptOld()).catch(() => {}); };
   if (careTimer) return;
   careTimer = setInterval(due, 30 * 60000); careTimer.unref?.();
   setTimeout(due, 20000).unref?.(); // soon after the dashboard starts, never in the way of its first screen
@@ -245,7 +254,7 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
     if (!state.firstRun) careDaily(ws.id);
     if (!b && !post) return json(maintainView(readKept(home), now, looking()));
     if (b === "scan" && post) {
-      try { return json({ ok: true, ...maintainView(await lookNow(home, now, inUse(ws.id, now)), now) }); }
+      try { return json({ ok: true, ...maintainView(await lookNow(home, now, inUse(ws.id, now), undefined, keptOld()), now) }); }
       catch (e: any) { return json({ error: "The computer could not be checked: " + String(e?.message || e).slice(0, 160) }, 500); }
     }
     if (b === "free" && post) {
@@ -267,6 +276,30 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
     return json({ error: "Not found" }, 404);
   }
 
+  // --- Reviews: the owner's review site, from its folder on this computer. A change is made in a copy, and nothing goes online without the owner. ---
+  if (a === "reviews") {
+    const home = KEEP_HOME();
+    const view = async () => reviews.reviewsView(home, Date.now(), (await ai.detect()).filter((p) => reviews.REVIEW_AIS.includes(p)));
+    if (!b && !post) return json(await view());
+    if (!post) return json({ error: "Not found" }, 404);
+    if (ws.sample) return json({ error: "Start your own workspace first." }, 400);
+    const answer = async (r: any, code = 409) => (r.error ? json({ error: r.error }, code) : json({ ok: true, ...r, done: undefined, view: await view() }));
+    if (b === "site") return answer(reviews.setSite(home, String(body.dir || "")), 400);
+    if (b === "suggest") return answer(reviews.suggest(home, { cut: String(body.cut || ""), scene: String(body.scene || ""), time: typeof body.time === "number" ? body.time : String(body.time || ""), text: String(body.text || ""), ai: String(body.ai || "") }, now), 400);
+    if (b === "approve") {
+      const r: any = reviews.approve(home, String(body.id || ""), now);
+      if (r.ok) {
+        // The new version joins AI made, and what it replaced joins the maintenance list, right away.
+        addReviewsToMade(ws); saveState();
+        try { const k = readKept(home); if (k.report) { for (const f of keptOld()) if (!k.report.items.some((x) => x.id === f.id)) k.report.items.push(f); writeKept(home, k); } } catch { /* the next check lists it */ }
+      }
+      return answer(r.ok ? { id: r.req.id } : r);
+    }
+    if (b === "drop") return answer(reviews.drop(home, String(body.id || "")));
+    if (b === "publish") return answer(await reviews.publish(home, now), 400);
+    return json({ error: "Not found" }, 404);
+  }
+
   // --- AI made: files saved in the folders your AI apps worked in. Looked up on this computer only. ---
   if (a === "made" && b === "scan" && post) {
     // "Made for" reads the first request of each AI session, on this computer. The owner can switch that off, and then no session is opened.
@@ -274,6 +307,7 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
       ws.made = scanMade(now, undefined, ws.modules?.madeWhy === false ? false : undefined);
       // Every AI that is switched on can be picked on the page, also one that has delivered nothing yet.
       (ws.made as any).connected = (await listAgents().catch(() => [])).filter((x) => x.installed && x.connected && x.kind !== "cloud").map((x) => x.name);
+      addReviewsToMade(ws);
       saveState(); return json({ ok: true, found: ws.made.items.length, folders: ws.made.roots.length });
     }
     catch (e: any) { return json({ error: "The folders could not be read: " + String(e?.message || e).slice(0, 160) }, 500); }
@@ -281,7 +315,7 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
   if (a === "made" && b === "why" && post) {
     ws.modules = { ...(ws.modules || {}), madeWhy: body.on !== false };
     const keep = ws.made?.connected;
-    try { ws.made = scanMade(now, undefined, body.on === false ? false : undefined); (ws.made as any).connected = keep; } catch { if (body.on === false && ws.made?.items) { for (const x of ws.made.items) delete x.why; ws.made.why = false; } }
+    try { ws.made = scanMade(now, undefined, body.on === false ? false : undefined); (ws.made as any).connected = keep; addReviewsToMade(ws); } catch { if (body.on === false && ws.made?.items) { for (const x of ws.made.items) delete x.why; ws.made.why = false; } }
     saveState();
     return json({ ok: true, on: body.on !== false });
   }

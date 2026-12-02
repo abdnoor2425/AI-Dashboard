@@ -87,9 +87,9 @@ export function lookFor(name: string, dirs: string[], windows = win): string[] {
 }
 const cache = new Map<string, { at: number; bin: Bin | null }>();
 
-function run(cmd: string, args: string[], timeout: number, input?: string) {
+function run(cmd: string, args: string[], timeout: number, input?: string, cwd = os.tmpdir()) {
   return new Promise<{ code: number; out: string; err: string }>((resolve) => {
-    const child = execFile(cmd, args, { timeout, cwd: os.tmpdir(), maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env, PATH: searchPath().join(path.delimiter) } }, (e: any, stdout, stderr) => {
+    const child = execFile(cmd, args, { timeout, cwd, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env, PATH: searchPath().join(path.delimiter) } }, (e: any, stdout, stderr) => {
       resolve({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, out: String(stdout || ""), err: String(stderr || e?.message || "") });
     });
     // Always close its input, so a command that waits to be typed to cannot hold the scan up.
@@ -130,6 +130,13 @@ export async function runBin(name: string, args: string[], timeout: number, inpu
   const bin = await findBin(name);
   if (!bin) throw new Error(`${name} was not found on this computer.`);
   return run(bin.cmd, [...bin.pre, ...args], timeout, input);
+}
+
+/** The same, started inside a folder: for work an AI app does on the files there. */
+export async function runBinIn(name: string, args: string[], timeout: number, cwd: string, input?: string) {
+  const bin = await findBin(name);
+  if (!bin) throw new Error(`${name} was not found on this computer.`);
+  return run(bin.cmd, [...bin.pre, ...args], timeout, input, cwd);
 }
 
 /* ---------- Settings files that list MCP servers ---------- */
