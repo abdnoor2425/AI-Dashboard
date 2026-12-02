@@ -215,3 +215,42 @@ test("a request sent through an app's wrapping is still read, a file named from 
   assert.equal((await whereIs("gemini", h, [], []))?.how, "settings");
   fs.rmSync(temp, { recursive: true, force: true });
 });
+
+test("AI made: a codeword name is replaced by what was asked for, a project search finds it, and a new AI app is picked up by itself", async () => {
+  const { titleFor, topicOf, newAis, geminiSaved } = await import("../lib/server/made.ts");
+  // A real name stays. A code, a number or a stock word gives way to the request, and failing that to the project.
+  assert.deepEqual(titleFor("/x/launch-poster-v2.png", "image", "Platewise", "make a poster"), { title: "Launch poster v2", topic: false });
+  for (const odd of ["ayjjejkjndwy.png", "ig_0a1b2c3d4e5f.png", "IMG_20261201_0042.jpg", "Gemini_Generated_Image_k2x9ab.png", "output (3).png", "x7f3kq9.mp4"])
+    assert.deepEqual(titleFor("/x/" + odd, "image", "Platewise", "Please make me a calm launch poster for the Fernway autumn menu, in warm colours."), { title: "Calm launch poster for the Fernway autumn menu", topic: true }, odd);
+  assert.deepEqual(titleFor("/x/ayjjejkjndwy.png", "image", "Platewise"), { title: "Picture for Platewise", topic: false });
+  assert.equal(topicOf("can you create a 30 second teaser video for Northline and"), "30 second teaser video for Northline");
+  assert.equal(topicOf("ok"), "");
+  assert.equal(topicOf("amazing, now make a poster for the Fernway launch"), "Poster for the Fernway launch");
+  assert.equal(topicOf("Great work! Looks good. Can you build the pricing page next"), "Pricing page next");
+  assert.equal(topicOf("perfect, thanks"), "");
+  const { pretty } = await import("../lib/server/made.ts");
+  assert.equal(pretty("/w/Northline film/V0001"), "Northline film");
+  assert.equal(pretty("/w/Storyboards/01a2071a-6cba-7a81-ad29-f97e189d07ed"), "Storyboards");
+  assert.equal(pretty("/w/q4-launch"), "Q4 launch");
+
+  // Two pictures a Codex request saved in its own outputs folder, under code names, far from the project it was asked in.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "aid-names-")), now = Date.now();
+  const outs = path.join(temp, "codex", "generated_images"), proj = path.join(temp, "work", "fernway-menu"); fs.mkdirSync(outs, { recursive: true }); fs.mkdirSync(proj, { recursive: true });
+  for (const n of ["ig_0a1b2c3d4e5f.png", "ig_9f8e7d6c5b4a.png"]) fs.writeFileSync(path.join(outs, n), png(1024, 1024));
+  const turn = { start: now - 3 * min, end: now + min, ask: "Draw two poster ideas for the autumn menu", say: "Two ideas are ready.", steps: 2 };
+  const made = scanMade(now, [{ dir: outs, ai: "Codex", at: now, own: true }], [{ ai: "Codex", dir: proj, start: turn.start, end: turn.end, ask: turn.ask, turns: [turn] }]);
+  assert.deepEqual(made.items.map((i: any) => [i.title, i.how, i.work, i.why]).sort((x: any, y: any) => x[0].localeCompare(y[0])), [["Poster ideas for the autumn menu", "during", "Fernway menu", "Draw two poster ideas for the autumn menu"], ["Poster ideas for the autumn menu 2", "during", "Fernway menu", "Draw two poster ideas for the autumn menu"]]);
+
+  // An AI app the dashboard has no name for: a hidden folder in the home folder that keeps sessions.
+  const h = path.join(temp, "home"); fs.mkdirSync(path.join(h, ".nova-agent", "sessions"), { recursive: true }); fs.mkdirSync(path.join(h, ".npm", "sessions"), { recursive: true }); fs.mkdirSync(path.join(h, ".plain"), { recursive: true });
+  assert.deepEqual(newAis(h), [["Nova agent", ".nova-agent"]]);
+  fs.mkdirSync(path.join(h, "Downloads")); fs.writeFileSync(path.join(h, "Downloads", "ChatGPT Image Dec 1, 2026, 10_30_12 AM.png"), png(1024, 1024));
+  assert.deepEqual(geminiSaved(now - 86400000, h).map((f) => f.ai), ["ChatGPT"]);
+
+  // Every connected AI can be picked on the page, also one that delivered nothing, and a search by project finds what was saved elsewhere.
+  const state: any = makeState(now); const ws = state.workspaces[state.active]; ws.made = { ...made, connected: ["Codex", "Claude Code", "Gemini app"] };
+  const ui = handle(state, { method: "GET", path: "/api/ui", query: {}, now }).data.made;
+  assert.deepEqual(ui.ais, [["Codex", 2], ["Claude Code", 0], ["Gemini app", 0]]);
+  assert.deepEqual(ui.shown.map((x: any) => [x.work, x.project]), [["Fernway menu", "Generated images"], ["Fernway menu", "Generated images"]]);
+  fs.rmSync(temp, { recursive: true, force: true });
+});

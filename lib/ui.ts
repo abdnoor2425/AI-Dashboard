@@ -178,6 +178,7 @@ function newsView(ws: any, now: number) {
 function madeView(ws: any, now: number) {
   const m = ws.made || {}, end = startOfDay(now) + DAY, items = (m.items || []).filter((x: any) => x.at >= end - 14 * DAY).sort((a: any, b: any) => b.at - a.at);
   const perDay = Array.from({ length: 14 }, () => 0), ais: Record<string, number> = {};
+  for (const n of m.connected || []) ais[n] = 0; // every connected AI can be picked, also one that delivered nothing yet
   const view = items.map((x: any) => {
     const day = Math.min(13, Math.max(0, Math.floor((end - 1 - x.at) / DAY)));
     perDay[13 - day]++; ais[x.ai] = (ais[x.ai] || 0) + 1;
@@ -189,8 +190,8 @@ function madeView(ws: any, now: number) {
     const mins = x.sFrom && x.sTo ? Math.max(1, Math.round((x.sTo - x.sFrom) / 60000)) : 0;
     return { id: x.id, title: x.title, file, type: x.type, ai: x.ai, project: x.project || "", path: x.path || "", day, when: (day === 0 ? "Today" : day === 1 ? "Yesterday" : date.replace(/ \d{4}$/, "")) + ", " + clock, made: date + ", " + clock,
       why: x.why || "", size: !x.size ? "" : kb < 1 ? x.size + " bytes" : kb < 1024 ? Math.round(kb) + " KB" : (kb / 1024).toFixed(1) + " MB", ext: (/\.([a-z0-9]+)$/i.exec(file)?.[1] || "").toUpperCase(),
-      born: x.born && x.at - x.born > 90000 ? stamp(x.born) : "", facts, rel: x.rel || "", sid: x.sid || "", how: x.how || "", prompt: x.prompt || "", said: x.said || "", steps: x.steps || 0,
-      took: x.how === "named" && x.sFrom && x.sTo ? (mins >= 120 ? Math.round(mins / 60) + " hours" : mins + (mins === 1 ? " minute" : " minutes")) : "", asked: x.how === "named" && x.sFrom ? stamp(x.sFrom) : "",
+      born: x.born && x.at - x.born > 90000 ? stamp(x.born) : "", facts, rel: x.rel || "", sid: x.sid || "", how: x.how || "", work: x.work && x.work !== x.project ? x.work : "", prompt: x.prompt || "", said: x.said || "", steps: x.steps || 0,
+      took: (x.how === "named" || x.how === "during") && x.sFrom && x.sTo ? (mins >= 120 ? Math.round(mins / 60) + " hours" : mins + (mins === 1 ? " minute" : " minutes")) : "", asked: (x.how === "named" || x.how === "during") && x.sFrom ? stamp(x.sFrom) : "",
       session: x.sFrom ? stamp(x.sFrom) + " · ran " + (mins >= 120 ? Math.round(mins / 60) + " hours" : mins + (mins === 1 ? " minute" : " minutes")) : "",
       play: /\.(mp4|m4v|mov|webm|mp3|wav|m4a|aac|ogg|flac)$/i.test(file),
       txt: x.title.replace(/\.[a-z0-9]+$/i, ""), pic: x.type === "image" && /\.(png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(file), peek: /\.(md|mdx|txt|csv|html?)$/i.test(file) };
