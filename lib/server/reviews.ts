@@ -21,7 +21,7 @@ export type Req = {
   said?: string; error?: string; doneAt?: number; draft?: string; changed?: string[]; gone?: string[]; old?: string; oldBytes?: number;
   approvedAt?: number; publishedAt?: number; main?: string;
 };
-export type Store = { dir: string; live: string; ai: string; requests: Req[]; publishedAt?: number; publishedUrl?: string };
+export type Store = { dir: string; live: string; ai: string; requests: Req[]; publishedAt?: number; publishedUrl?: string; mirror?: boolean; fetchedAt?: number };
 
 const safe = <T,>(fn: () => T, or: T): T => { try { return fn(); } catch { return or; } };
 const lst = (p: string) => safe(() => fs.lstatSync(p), null as fs.Stats | null);
@@ -40,7 +40,7 @@ export const oldOf = (home: string) => path.join(home, "reviews", "old");
 const running = new Set<string>();
 export function readStore(home: string): Store {
   const s = safe(() => JSON.parse(fs.readFileSync(fileOf(home), "utf8")) as Store, null as any) || {};
-  const store: Store = { dir: String(s.dir || ""), live: String(s.live || ""), ai: String(s.ai || ""), requests: Array.isArray(s.requests) ? s.requests : [], publishedAt: s.publishedAt, publishedUrl: s.publishedUrl };
+  const store: Store = { dir: String(s.dir || ""), live: String(s.live || ""), ai: String(s.ai || ""), requests: Array.isArray(s.requests) ? s.requests : [], publishedAt: s.publishedAt, publishedUrl: s.publishedUrl, mirror: !!s.mirror, fetchedAt: s.fetchedAt };
   // A request that was being worked on when the dashboard closed cannot finish any more.
   let fixed = false;
   for (const r of store.requests) if (r.status === "working" && !running.has(r.id)) { r.status = "failed"; r.error = "The dashboard was closed while the AI worked on this. Send it again."; fixed = true; }
@@ -131,8 +131,110 @@ export function setSite(home: string, dir0: string): { ok: true } | { error: str
   const dir = path.resolve(String(dir0 || "").trim().replace(/^~(?=$|[\\/])/, os.homedir()));
   if (!lst(dir)?.isDirectory()) return { error: "That folder was not found on this computer." };
   if (!isSite(dir)) return { error: "That folder has no front page (index.html), so it is not a site." };
-  const s = readStore(home); s.dir = dir; s.live = liveOf(dir) || s.live; writeStore(home, s);
+  const s = readStore(home); s.dir = dir; s.live = liveOf(dir) || (s.mirror ? "" : s.live); s.mirror = false; writeStore(home, s);
+  loads.delete(path.resolve(home));
   return { ok: true };
+}
+
+/* ---------- Connecting by link: the site's address on the internet instead of its folder ---------- */
+
+/** A web address a person pasted, or null when the text is a folder or something else. "my-site.vercel.app" counts too. */
+export function linkOf(text0: string): URL | null {
+  let t = String(text0 || "").trim();
+  if (!t || /^[a-z]:[\\/]/i.test(t) || /^[\\/~.]/.test(t)) return null;
+  if (!/^https?:\/\//i.test(t)) { if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/\S*)?$/i.test(t)) return null; t = "https://" + t; }
+  const u = safe(() => new URL(t), null as URL | null);
+  return u && /^https?:$/.test(u.protocol) ? u : null;
+}
+const titlesIn = (html: string) => [...html.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)].map((m) => text(/<h[1-4]\b[^>]*>([\s\S]*?)<\/h[1-4]>/i.exec(m[1])?.[1] || "")).filter(Boolean);
+async function grab(url: string, ms = 20000): Promise<Response> { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); try { return await fetch(url, { signal: c.signal, redirect: "follow" }); } finally { clearTimeout(t); } }
+
+const FILE_EXT = "html?|css|js|mjs|json|svg|png|jpe?g|webp|gif|avif|ico|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|vtt|srt|woff2?|ttf|otf|txt|wasm|pdf";
+/** Every address on the same site that a page, a style sheet or a script points to. */
+export function refsIn(body: string, kind: "html" | "css" | "js", base: URL): string[] {
+  const out = new Set<string>();
+  const add = (r: string) => { const u = safe(() => new URL(r.replace(/&amp;/g, "&"), base), null as URL | null); if (u && u.origin === base.origin) { u.hash = ""; u.search = ""; out.add(u.href); } };
+  if (kind === "html") for (const m of body.matchAll(/\b(?:href|src|poster|data-src)\s*=\s*["']?([^"'\s>]+)/gi)) if (!/^(mailto|tel|javascript|data|blob|#)/i.test(m[1])) add(m[1]);
+  if (kind !== "js") for (const m of body.matchAll(/url\(\s*["']?([^"')\s]+)/gi)) if (!/^data:/i.test(m[1])) add(m[1]);
+  if (kind !== "css") for (const m of body.matchAll(new RegExp("[\"'`]((?:\\/|\\.{1,2}\\/)?[A-Za-z0-9_\\-./%]+\\.(?:" + FILE_EXT + "))[\"'`]", "gi"))) add(m[1]);
+  return [...out];
+}
+type Load = { url: string; files: number; bytes: number; state: "loading" | "failed"; error?: string };
+const loads = new Map<string, Load>();
+export const loadingOf = (home: string) => loads.get(path.resolve(home)) || null;
+export const mirrorOf = (home: string, origin: URL) => path.join(home, "reviews", "site", origin.host.replace(/[^a-z0-9.-]/gi, "_"));
+/** Fetches the site from its address into the dashboard's own folder: every page it links to, and what those pages use.
+ *  `keep` are files an approved change already replaced here; they are not fetched again. */
+export async function mirror(root: URL, dest: string, onFile: (bytes: number) => void = () => {}, keep = new Set<string>()): Promise<{ files: number; bytes: number }> {
+  const start = new URL("/", root).href, seen = new Set<string>([start]), queue = [start];
+  let files = 0, bytes = 0, at = 0;
+  const one = async (href: string) => {
+    const u = new URL(href);
+    let res: Response; try { res = await grab(href, 60000); } catch { return; }
+    if (!res.ok || !res.body) return;
+    if (new URL(res.url).origin !== root.origin) return;
+    const type = String(res.headers.get("content-type") || "").toLowerCase(), isHtml = type.includes("text/html");
+    let rel = safe(() => decodeURIComponent(u.pathname), u.pathname).replace(/^\/+/, "");
+    if (!rel || rel.endsWith("/")) rel += "index.html"; else if (!path.posix.extname(rel) && isHtml) rel += ".html";
+    rel = path.posix.normalize(rel);
+    const file = path.join(dest, rel);
+    if (rel.startsWith("..") || !within(dest, file) || rel.split("/").some((p) => NOT_SITE.test(p) || p.startsWith(".env") || p === ".vercel")) return;
+    const kind = isHtml ? "html" : type.includes("css") ? "css" : /javascript|ecmascript/.test(type) ? "js" : "";
+    if (keep.has(rel)) { // an approved version lives here: read the address for its links, but leave the file
+      if (kind) for (const r of refsIn(safe(() => fs.readFileSync(file, "utf8"), ""), kind as any, u)) if (!seen.has(r) && seen.size < 4000) { seen.add(r); queue.push(r); }
+      await res.body.cancel().catch(() => {}); return;
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 1500 * 1048576 || bytes + buf.length > 8192 * 1048576) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + ".part"; fs.writeFileSync(tmp, buf); fs.renameSync(tmp, file);
+    files++; bytes += buf.length; onFile(buf.length);
+    if (kind && buf.length < 6 * 1048576) for (const r of refsIn(buf.toString("utf8"), kind as any, u)) if (!seen.has(r) && seen.size < 4000) { seen.add(r); queue.push(r); }
+  };
+  // Four at a time. The list grows as pages are read, so it is done only when nothing is running and nothing is left.
+  let active = 0;
+  await new Promise<void>((done) => {
+    const pump = () => { while (active < 4 && at < queue.length) { active++; one(queue[at++]).catch(() => {}).finally(() => { active--; pump(); }); } if (!active && at >= queue.length) done(); };
+    pump();
+  });
+  if (!fs.existsSync(path.join(dest, "index.html"))) throw new Error("The link opened, but it has no front page to read.");
+  return { files, bytes };
+}
+function startMirror(home: string, root: URL): Promise<void> {
+  const key = path.resolve(home), dest = mirrorOf(home, root), load: Load = { url: root.origin, files: 0, bytes: 0, state: "loading" };
+  loads.set(key, load);
+  const s0 = readStore(home), keep = new Set<string>();
+  if (s0.mirror && path.resolve(s0.dir) === path.resolve(dest)) for (const r of s0.requests) if (r.status === "approved" || r.status === "live") for (const f of r.changed || []) keep.add(f);
+  return mirror(root, dest, (n) => { load.files++; load.bytes += n; }, keep).then(() => {
+    const s = readStore(home); s.dir = dest; s.live = root.origin; s.mirror = true; s.fetchedAt = Date.now(); writeStore(home, s); loads.delete(key);
+  }, (e: any) => { load.state = "failed"; load.error = String(e?.message || e).slice(0, 200); });
+}
+/** Connects the review site from what the owner pasted: a folder, or the site's link.
+ *  With a link, the folder the site is published from is used when it is on this computer, because only that folder can publish.
+ *  Otherwise the site is fetched from the link, to watch and change here. */
+export async function connect(home: string, input: string, sites = findSites): Promise<{ ok: true; how: "folder" | "matched" | "link"; done?: Promise<void> } | { error: string }> {
+  const link = linkOf(input);
+  if (!link) {
+    if (!/[\\/]/.test(String(input || "")) && !fs.existsSync(String(input || "").trim())) return { error: "That is not a link or a folder. Paste the address you open to watch your cuts, such as https://your-site.vercel.app." };
+    const r = setSite(home, input); return "error" in r ? r : { ok: true, how: "folder" };
+  }
+  let html = "";
+  try { const res = await grab(new URL("/", link).href); if (!res.ok) throw new Error(String(res.status)); html = await res.text(); }
+  catch { return { error: "That link did not open from this computer. Check the address and that you are online." }; }
+  const want = titlesIn(html);
+  if (want.length) for (const f of sites()) {
+    const have = readCuts(f.dir).map((c) => c.title), same = want.filter((t) => have.includes(t)).length;
+    if (same >= Math.max(1, Math.ceil(want.length * 0.6))) { const r = setSite(home, f.dir); if ("ok" in r) { const s = readStore(home); s.live = link.origin; writeStore(home, s); return { ok: true, how: "matched" }; } }
+  }
+  return { ok: true, how: "link", done: startMirror(home, link) };
+}
+/** Fetches the linked site again, for new cuts. Approved versions made here are kept. */
+export function refresh(home: string): { ok: true; done: Promise<void> } | { error: string } {
+  const s = readStore(home), link = s.mirror ? linkOf(s.live) : null;
+  if (!link) return { error: "This review site is a folder on this computer, so it is always up to date." };
+  if (loadingOf(home)?.state === "loading") return { error: "It is being fetched right now." };
+  if (s.requests.some((r) => r.status === "working" || r.status === "ready")) return { error: "A change is open. Approve it or put it aside first, then refresh." };
+  return { ok: true, done: startMirror(home, link) };
 }
 
 /* ---------- Showing the site from its folder, so a cut plays inside the dashboard ---------- */
@@ -201,13 +303,15 @@ function filesOf(dir: string): Map<string, fs.Stats> {
   }
   return out;
 }
+const MEDIA = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|wav|ogg|flac|png|jpe?g|webp|gif|avif|pdf|zip|woff2?|ttf|otf)$/i;
 /** Copies the site for the AI. A large film is not doubled on disk where the computer can share it; it still counts as a file of its own. */
 export function makeDraft(site: string, draft: string) {
   fs.mkdirSync(draft, { recursive: true });
   for (const [rel, st] of filesOf(site)) {
     const from = path.join(site, rel), to = path.join(draft, rel);
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    if (st.size >= BIG) { try { fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE_FORCE); } catch { try { fs.linkSync(from, to); continue; } catch { fs.copyFileSync(from, to); } } }
+    // Only a finished film, sound or picture may share its place on disk with the original. A page or script the AI may edit is always its own file.
+    if (st.size >= BIG && MEDIA.test(rel)) { try { fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE_FORCE); } catch { try { fs.linkSync(from, to); continue; } catch { fs.copyFileSync(from, to); } } }
     else fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE);
     safe(() => fs.utimesSync(to, st.atime, st.mtime), undefined);
   }
@@ -359,6 +463,7 @@ export async function publishWay(dir: string, run: Exec = exec): Promise<"vercel
 export async function publish(home: string, now: number, run: Exec = exec): Promise<{ ok: true; url: string; way: string; cuts: string[] } | { error: string }> {
   const s = readStore(home);
   if (!isSite(s.dir)) return { error: "No review site is connected yet." };
+  if (s.mirror) return { error: "This site was connected by its link, so the dashboard holds a copy that may not have every file. Publishing from it could break the site. Connect the folder the site is published from, then publish." };
   const waiting = s.requests.filter((r) => r.status === "approved");
   if (!waiting.length) return { error: "There is no approved version waiting to go online. Approve a changed version first." };
   const way = await publishWay(s.dir, run);
@@ -413,7 +518,9 @@ const ago = (at: number, now: number) => { const m = Math.max(0, Math.round((now
 const TAG: Record<string, string> = { working: "Working", ready: "To review", failed: "Could not do it", approved: "Approved", live: "Live", dropped: "Put aside" };
 export async function reviewsView(home: string, now: number, ais: string[]) {
   const s = readStore(home);
-  if (!s.dir || !isSite(s.dir)) return { state: "none", found: findSites().slice(0, 6).map((f) => ({ dir: f.dir, name: f.name, cuts: f.cuts })) };
+  const load = loadingOf(home), mb = (n: number) => (n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+  if (load?.state === "loading" && (!s.dir || !isSite(s.dir) || !s.mirror)) return { state: "loading", url: load.url, files: load.files, size: mb(load.bytes) };
+  if (!s.dir || !isSite(s.dir)) return { state: "none", problem: load?.state === "failed" ? load.error || "The site could not be fetched." : "", found: findSites().slice(0, 6).map((f) => ({ dir: f.dir, name: f.name, cuts: f.cuts })) };
   const cuts = readCuts(s.dir), port = await serve(s.dir).catch(() => 0), base = port ? `http://127.0.0.1:${port}/` : "";
   const open = (c: Cut) => s.requests.find((r) => r.cut === c.id && (r.status === "working" || r.status === "ready")) || s.requests.find((r) => r.cut === c.id && r.status !== "dropped");
   const reqView = async (r: Req) => {
@@ -431,7 +538,7 @@ export async function reviewsView(home: string, now: number, ais: string[]) {
       initials: c.title.split(/\s+/).map((w) => w[0]).join("").replace(/[^A-Za-z0-9]/g, "").slice(0, 3).toUpperCase() };
   });
   const approved = s.requests.filter((r) => r.status === "approved");
-  return { state: "ok", site: { name: path.basename(s.dir), dir: s.dir, live: s.live }, cuts: cutView, requests: list, ais, ai: ais.includes(s.ai) ? s.ai : ais[0] || "",
+  return { state: "ok", site: { name: s.mirror ? s.live.replace(/^https?:\/\//, "") : path.basename(s.dir), dir: s.dir, live: s.live, mirror: !!s.mirror, refreshing: load?.state === "loading", fetched: s.mirror && s.fetchedAt ? ago(s.fetchedAt, now) : "" }, cuts: cutView, requests: list, ais, ai: ais.includes(s.ai) ? s.ai : ais[0] || "",
     toReview: cutView.filter((c) => c.kind === "ready").length, working: cutView.filter((c) => c.kind === "working").length,
     publish: { waiting: approved.length, names: [...new Set(approved.map((r) => r.title))], last: s.publishedAt ? ago(s.publishedAt, now) : "", url: s.publishedUrl || s.live } };
 }

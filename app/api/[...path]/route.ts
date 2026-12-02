@@ -284,7 +284,8 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
     if (!post) return json({ error: "Not found" }, 404);
     if (ws.sample) return json({ error: "Start your own workspace first." }, 400);
     const answer = async (r: any, code = 409) => (r.error ? json({ error: r.error }, code) : json({ ok: true, ...r, done: undefined, view: await view() }));
-    if (b === "site") return answer(reviews.setSite(home, String(body.dir || "")), 400);
+    if (b === "site") return answer(await reviews.connect(home, String(body.dir || "")), 400);
+    if (b === "refresh") return answer(reviews.refresh(home));
     if (b === "suggest") return answer(reviews.suggest(home, { cut: String(body.cut || ""), scene: String(body.scene || ""), time: typeof body.time === "number" ? body.time : String(body.time || ""), text: String(body.text || ""), ai: String(body.ai || "") }, now), 400);
     if (b === "approve") {
       const r: any = reviews.approve(home, String(body.id || ""), now);
