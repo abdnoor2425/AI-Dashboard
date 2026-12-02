@@ -19,7 +19,7 @@ import { addByHand, connectAgent, disconnectAgent, listAgents, scanReport } from
 import { brainSummary, dropBrain, getBrain } from "@/lib/server/brain";
 import { freeUp, lookNow, looking, maintainView, readKept, replacedRow, writeKept } from "@/lib/server/maintain";
 import * as reviews from "@/lib/server/reviews";
-import { appLinks, edition } from "@/lib/server/edition";
+import { appLinks, edition, editionSite } from "@/lib/server/edition";
 
 import { requireWorkOSLauncher } from "@/lib/workos/launcher-only";
 // The owner's choice about AI sending, written where the MCP server can read it without calling the dashboard.
@@ -632,7 +632,7 @@ async function serve(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
     if (a === "ui") return json(handle(state, { method: "GET", path: "/api/ui", query, body: { ai: linked }, now }).data);
     const boot = pass();
     const ed = edition();
-    let site = ""; try { site = reviews.readStore(KEEP_HOME()).live || ""; } catch { /* no review site */ }
+    let site = ed === "simple" ? editionSite() : ""; try { site = site || reviews.readStore(KEEP_HOME()).live || ""; } catch { /* no review site */ }
     return json({ ...boot.data, ai: linked, edition: ed, ...(ed === "simple" ? { links: appLinks(getSecrets(ws.id).google?.email || "", site) } : {}) }, boot.status);
   }
 

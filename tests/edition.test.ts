@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { appLinks, edition } from "../lib/server/edition.ts";
+import { appLinks, edition, editionSite } from "../lib/server/edition.ts";
 import { pick } from "../scripts/update.mjs";
 
 test("the dashboard is the standard one unless the folder says simple", () => {
@@ -47,4 +47,13 @@ test("the update command only accepts a plain branch name", () => {
   assert.equal(pick("sam", "main"), "sam");
   assert.equal(pick("claude/some-branch", "main"), "claude/some-branch");
   for (const bad of ["--upload-pack=x", "a b", "../x", "x;y", "$(x)"]) assert.equal(pick(bad, "main"), "", bad);
+});
+
+test("an edition can name the video site its Reviews button opens", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aid-edition-"));
+  assert.equal(editionSite(dir), "", "no file");
+  fs.writeFileSync(path.join(dir, "edition.json"), JSON.stringify({ edition: "simple", reviews: "https://videos.example.com/" }));
+  assert.equal(editionSite(dir), "https://videos.example.com/");
+  fs.writeFileSync(path.join(dir, "edition.json"), JSON.stringify({ edition: "simple", reviews: "javascript:alert(1)" }));
+  assert.equal(editionSite(dir), "", "only a secure web link is used");
 });
