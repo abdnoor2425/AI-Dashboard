@@ -287,7 +287,7 @@ test("AI made: every item has a readable name, what it was made for, and its tim
   const made = scanMade(now, [{ dir: proj, ai: "Claude Code", at: now }], sessions);
   const by = (f: string) => made.items.find((x: any) => x.path === f);
   assert.deepEqual(made.items.map((x: any) => x.file).sort(), ["IMG_20261118_150301.png", "landing.html", "launch-brief.md", "q4_launch-hero_v2.png", "teaser.mp4"], "code, developer notes, icons and tiny pictures are not items");
-  assert.deepEqual([by(hero).title, by(shot).title, by(page).title, by(brief).title], ["Q4 launch hero v2", "Picture for Platewise launch", "Landing", "Launch brief"]);
+  assert.deepEqual([by(hero).title, by(shot).title, by(page).title, by(brief).title], ["Q4 launch hero v2", "Hero picture and a landing page", "Landing", "Launch brief"], "a file with a stock name is named after what was asked for");
   assert.equal(by(hero).why, "Make the hero picture and a landing page for the Platewise launch");
   assert.equal(by(brief).why, "Write the launch brief for Friday");
   assert.deepEqual(made.code.map((c: any) => [c.project, c.files, c.ai]), [["Platewise launch", 7, "Claude Code"]]);

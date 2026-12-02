@@ -101,9 +101,23 @@ function geminiRoots(since: number, known: Root[]): Root[] {
 const DESKTOP = ["local-agent-mode-sessions", "claude-code-sessions"].flatMap((f) => [path.join("Library", "Application Support", "Claude", f), path.join("AppData", "Roaming", "Claude", f), path.join(".config", "Claude", f)]);
 const OTHER_AIS: [string, string][] = [...DESKTOP.map((d) => ["Claude desktop app", d] as [string, string]), ["Hermes", ".hermes"], ["Grok", ".grok"], ["Muse Code", ".muse"], ["Muse Code", path.join(".local", "share", "muse")], ["Muse Code", path.join(".config", "muse")], ["Gemini CLI", ".gemini"], ["Codex", ".codex"]];
 const MADE_HERE = ["outputs", "output", "artifacts", "generated", "generated_images", "images", "media", "videos", "exports", "workspace", "scratch", path.join("cache", "scratch"), path.join("cache", "images"), path.join("cache", "media")];
+const NOT_AN_AI = /^\.(claude|codex|gemini|grok|hermes|muse|cursor|cache|config|local|npm|nvm|ssh|aws|azure|gnupg|docker|kube|vscode.*|git.*|keystone|trash|android|gradle|m2|cargo|rustup|pyenv|conda|ollama|mozilla|thunderbird|dropbox|oh-my-zsh|zsh.*|bash.*|pki|dotnet|nuget|expo|yarn|pnpm.*|bun|deno|java|ivy2|sbt|terraform.*|minikube|jupyter|ipython|matplotlib|keras|nltk.*|streamlit|wine|steam|var|password-store)$/i;
+/** An AI app the dashboard has no name for yet: a hidden folder in the home folder that keeps sessions or chats, the way these apps do.
+ *  It is read like the others, and shown under the folder's own name. */
+export function newAis(h = home()): [string, string][] {
+  const out: [string, string][] = [];
+  for (const d of ls(h)) {
+    if (!d.isDirectory() || !d.name.startsWith(".") || d.name.length < 4 || NOT_AN_AI.test(d.name)) continue;
+    if (!ls(path.join(h, d.name)).some((x) => x.isDirectory() && /^(sessions|conversations|chats|transcripts|history)$/i.test(x.name))) continue;
+    const n = d.name.slice(1).replace(/[-_]+/g, " ").trim();
+    out.push([n.charAt(0).toUpperCase() + n.slice(1), d.name]);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 export function otherRoots(since: number, h = home()): Root[] {
   const out: Root[] = [];
-  for (const [ai, folder] of OTHER_AIS) {
+  for (const [ai, folder] of [...OTHER_AIS, ...newAis(h)]) {
     const base = ai === "Codex" && process.env.CODEX_HOME ? process.env.CODEX_HOME : path.join(h, folder);
     if (!safe(() => fs.statSync(base).isDirectory(), false)) continue;
     const records: [string, number][] = []; let seen = 0;
@@ -300,7 +314,7 @@ export function findSessions(since: number, h = home(), knownDirs: string[] = []
     }
   };
   walk(path.join(process.env.CODEX_HOME || path.join(h, ".codex"), "sessions"), "Codex", 0);
-  for (const [ai, folder] of OTHER_AIS) if (ai !== "Codex") walk(path.join(h, folder), ai, 0);
+  for (const [ai, folder] of [...OTHER_AIS, ...newAis(h)]) if (ai !== "Codex") walk(path.join(h, folder), ai, 0);
   const fresh = files.map(([f, ai, dir]) => [f, ai, dir, mtime(f)] as [string, string, string, number]).filter((x) => x[3] >= since).sort((a, b) => b[3] - a[3]).slice(0, 1500);
   let budget = 1500 * 1024 * 1024; // the newest sessions are read first, and a very long history stops here
   for (const [file, ai, known, end] of fresh) {
@@ -369,12 +383,13 @@ export function namedPaths(sessions: Session[], since: number, h = home()): stri
 /** What was saved out of the Gemini app. It keeps its chats in the Google account and nothing readable on this computer,
  *  so its pictures and videos are known only by the name it gives them when they are saved. */
 export function geminiSaved(since: number, h = home()) {
-  const out: { path: string; type: string; at: number; born: number; size: number }[] = [];
+  const out: { path: string; type: string; ai: string; at: number; born: number; size: number }[] = [];
   for (const place of ["Downloads", "Desktop", "Pictures", "Documents", "Videos", "Movies"]) for (const d of ls(path.join(h, place))) {
-    if (!d.isFile() || !/^gemini[_ -]generated[_ -]/i.test(d.name)) continue;
+    const ai = !d.isFile() ? "" : /^gemini[_ -]generated[_ -]/i.test(d.name) ? "Gemini app" : /^(chatgpt image|dall[·\- ]?e[ _-]\d)/i.test(d.name) ? "ChatGPT" : "";
+    if (!ai) continue;
     const p = path.join(h, place, d.name), st = safe(() => fs.statSync(p), null as fs.Stats | null), type = typeOf(d.name);
     if (!st || !st.size || st.mtimeMs < since || !type || type === "code") continue;
-    out.push({ path: p, type, at: Math.round(st.mtimeMs), born: Math.round(Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs)), size: st.size });
+    out.push({ path: p, type, ai, at: Math.round(st.mtimeMs), born: Math.round(Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs)), size: st.size });
   }
   return out;
 }
@@ -391,13 +406,34 @@ export const idOf = (file: string) => "m" + crypto.createHash("sha1").update(fil
 const KIND_WORD: Record<string, string> = { image: "Picture", video: "Video", audio: "Sound", doc: "Document", site: "Web page", code: "Code" };
 /** A name a person can read, from the file's own name: "q4_launch-hero_v2.png" becomes "Q4 launch hero v2".
  *  A name that says nothing (a number, a code, "image") becomes what the file is and where it belongs: "Picture for Northline movers". */
-export function nameOf(file: string, type: string, project: string) {
+const GENERIC = /\b(img|image|picture|photo|screenshot|screen shot|output|untitled|file|video|clip|export|download|generated|final|copy|new|document|doc|index|page|temp|tmp|result|out|gemini|chatgpt|dall e)\b/gi;
+/** True when a word reads like a word: letters only, with vowels among them. A code such as "ayjjejkjndwy" or "x7f3k" does not. */
+function reads(w: string) {
+  if (!/^[a-z]{3,}$/i.test(w) || /[bcdfghjklmnpqrstvwxz]{5,}/i.test(w)) return false;
+  const v = (w.match(/[aeiou]/gi) || []).length / w.length;
+  return v >= 0.2 && v <= 0.8;
+}
+/** What a request is about, in a few words, to name a thing that has no name of its own. */
+export function topicOf(ask: string) {
+  let t = String(ask || "").replace(/\s+/g, " ").trim();
+  for (let i = 0; i < 3; i++) t = t.replace(/^(please|pls|kindly|can you|could you|would you|i want you to|i need you to|i want|i need|lets|let's|now|ok|okay|hey|hi|hello|also|and|then|so)[,\s]+/i, "");
+  t = t.replace(/^(make|create|generate|draw|design|write|build|render|produce|prepare|draft|give me|show me|get me|do|add|put together)\s+(me\s+|us\s+)?((a|an|the|some|my|our|one|two|three|\d+)\s+)?/i, "");
+  t = (t.split(/[.!?;:\n]|, | - /)[0] || "").trim().split(" ").slice(0, 8).join(" ");
+  if (t.length > 64) t = t.slice(0, 64).replace(/\s+\S*$/, "");
+  for (let i = 0; i < 4; i++) t = t.replace(/[\s,]+(for|the|a|an|of|and|to|in|with|on|at|from|that|which|so|or|by)$/i, "");
+  return t.replace(/[\s,]+$/, "").length < 4 ? "" : t.charAt(0).toUpperCase() + t.slice(1);
+}
+/** The name shown for a thing. A file with a real name keeps it. A file named with a code, a number or a stock word
+ *  is named after what was asked for, and failing that after its project. */
+export function titleFor(file: string, type: string, project: string, ask = ""): { title: string; topic: boolean } {
   const base = path.basename(file).replace(/\.[a-z0-9]+$/i, "");
   const words = base.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").replace(/\s+/g, " ").trim();
-  const real = words.replace(/\b(img|image|picture|photo|screenshot|screen shot|output|untitled|file|video|clip|export|download|generated|final|copy|new|document|doc|index|page|temp|tmp|result|out)\b/gi, "").replace(/\b[0-9a-f]{6,}\b/gi, "").replace(/[\d\s()]+/g, "");
-  if (real.length < 3) return `${KIND_WORD[type] || "File"} for ${project}`;
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  const left = words.replace(GENERIC, " ").replace(/\b[0-9a-f]{6,}\b/gi, " ").split(/[\d\s()]+/).filter(Boolean);
+  if (left.some(reads) && left.filter(reads).join("").length >= 3 && left.filter(reads).length * 2 >= left.length) return { title: words.charAt(0).toUpperCase() + words.slice(1), topic: false };
+  const topic = topicOf(ask);
+  return topic ? { title: topic, topic: true } : { title: `${KIND_WORD[type] || "File"} for ${project}`, topic: false };
 }
+export function nameOf(file: string, type: string, project: string) { return titleFor(file, type, project).title; }
 
 /** Files changed in one folder since `since`. Hidden folders, installs and build output are skipped. */
 export function listFiles(root: string, since: number, cap = 4000, deep = 6, skip: RegExp = SKIP) {
@@ -476,7 +512,7 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
   // With the requests read, only what an AI handed over in a closing answer is listed. Everything else it saved was working material.
   const final = sessions.some((x) => x.turns), ownDirs = new Set(roots.filter((r) => r.own).map((r) => r.dir));
   let working = 0;
-  const handed = (hit: { s: Session; t: Turn }) => ({ why: firstLine(hit.t.ask), prompt: hit.t.ask, said: hit.t.say.slice(0, 700) || (hit.t.gave ? "Sent as a file." : ""), sid: sidOf(hit.s, hit.t), sFrom: hit.t.start, sTo: hit.t.end, steps: hit.t.steps, how: "named" });
+  const handed = (hit: { s: Session; t: Turn }) => ({ why: firstLine(hit.t.ask), prompt: hit.t.ask, said: hit.t.say.slice(0, 700) || (hit.t.gave ? "Sent as a file." : ""), work: pretty(hit.s.dir), sid: sidOf(hit.s, hit.t), sFrom: hit.t.start, sTo: hit.t.end, steps: hit.t.steps, how: "named" });
   const byDir = new Map<string, Root[]>();
   for (const r of roots) byDir.set(r.dir, [...(byDir.get(r.dir) || []), r]);
   // A folder inside another found folder is listed once, under the deeper one.
@@ -528,7 +564,7 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
     if (taken.has(f.path)) continue;
     taken.add(f.path);
     const name = pretty(path.dirname(f.path));
-    items.push({ id: idOf(f.path), title: nameOf(f.path, f.type, name), file: path.basename(f.path), type: f.type, ai: "Gemini app", project: name, path: f.path, rel: "", at: Math.min(f.at, now), born: Math.min(f.born, now), size: f.size, how: "own" });
+    items.push({ id: idOf(f.path), title: nameOf(f.path, f.type, name), file: path.basename(f.path), type: f.type, ai: f.ai, project: name, path: f.path, rel: "", at: Math.min(f.at, now), born: Math.min(f.born, now), size: f.size, how: "own" });
   }
   for (const [dir, here] of places) {
     const name = path.resolve(dir) === path.resolve(home()) ? "Home folder" : pretty(dir);
@@ -539,6 +575,20 @@ export function scanMade(now: number, rootsIn?: Root[], sessionsIn?: Session[] |
       taken.add(f.path);
       items.push({ id: idOf(f.path), title: nameOf(f.path, f.type, name), file: path.basename(f.path), type: f.type, ai: from.ai, project: name, path: f.path, rel: path.dirname(path.relative(dir, f.path)).replace(/^\.$/, ""), at: Math.min(f.at, now), born: Math.min(f.born, now), size: f.size, why: from.ask, sid: sidOf(from), sFrom: from.start, sTo: from.end, how: "live" });
     }
+  }
+  // A picture an app saved in its own outputs folder was made while it answered some request: that request says what it is.
+  if (final) for (const x of items) {
+    if (x.how !== "own") continue;
+    let hit: { s: Session; t: Turn } | null = null;
+    for (const se of sessions) if (se.ai === x.ai) for (const t of se.turns || []) if (t.start - 60000 <= x.at && x.at <= t.end + 2 * 60000 && (!hit || t.start > hit.t.start)) hit = { s: se, t };
+    if (hit) Object.assign(x, handed(hit), { how: "during" });
+  }
+  const nth = new Map<string, number>();
+  for (const x of [...items].sort((a, b) => a.at - b.at)) {
+    const t = titleFor(x.path, x.type, x.project, x.prompt || x.why || "");
+    if (!t.topic) { x.title = t.title; continue; }
+    const n = (nth.get(t.title) || 0) + 1; nth.set(t.title, n);
+    x.title = n > 1 ? t.title + " " + n : t.title;
   }
   const seenMedia = (x: any) => x.type === "image" || x.type === "video" || x.type === "audio";
   const media = items.filter(seenMedia).sort((a, b) => b.at - a.at).slice(0, 3000);

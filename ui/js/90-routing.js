@@ -1,5 +1,5 @@
 /* ---------- routing ---------- */
-const NAMES={room:'Decision Room',scan:'Scan for AI',overview:'Overview',news:'AI news',money:'Money',goals:'Goals',made:'AI made',brain:'Second Brain'};
+const NAMES={room:'Decision Room',scan:'Scan for AI',overview:'Overview',news:'AI news',money:'Money',goals:'Goals',made:'AI made',brain:'Second Brain',maintain:'Computer maintenance'};
 /* Pages that keep their own view. The app draws them into #legacy; here they only need a name and a place in the rail. */
 const KEPT={attention:'Needs you',website:'Website',social:'Social and reels',reels:'Reel scores',team:'Your team',connections:'Connections',settings:'Settings',more:'More',
   metrics:'Metrics',inbox:'Inbox',calendar:'Calendar',files:'Files',skills:'Skills',suggestions:'Suggestions',usage:'AI usage',setup:'Setup'};
@@ -15,7 +15,7 @@ function route(){if(SETUP){$$('.page').forEach(s=>s.hidden=s.id!=='p-setup');doc
   markNav();$('#crumb').textContent=kept||NAMES[page];
   $('#ask').hidden=page!=='made';$('#tmenu').hidden=true;document.body.classList.toggle('is-brain',page==='brain');
   document.body.classList.remove('nav-open');scrollTo(0,0);if(page!=='overview'&&playing)stopBrief();
-  if(page==='made'&&fontsDone)buildRing();if(page==='money')drawMoney();if(page==='overview'&&fontsDone)drawRev();if(page==='brain')brainInit();if(page==='room')dRoute(raw[1],raw[2]);else dStop();
+  if(page==='made'&&fontsDone)buildRing();if(page==='money')drawMoney();if(page==='overview'&&fontsDone)drawRev();if(page==='brain')brainInit();if(page==='maintain')maintainInit();if(page==='room')dRoute(raw[1],raw[2]);else dStop();
   onScroll();if(reduce)frame(performance.now())}
 document.addEventListener('click',e=>{const b=e.target.closest('[data-act="ask"]');if(b)dispatchEvent(new CustomEvent('aid:ask'))});
 addEventListener('hashchange',route);
