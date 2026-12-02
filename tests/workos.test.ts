@@ -204,7 +204,7 @@ test("MCP defaults to read tools and refuses both sending tools before any HTTP 
     .split("\n")
     .map((line) => JSON.parse(line));
   // Nothing that sends to other people. The Reviews tools act on the owner's own site on this computer, and are always there.
-  assert.deepEqual(rows[0].result.tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name), ["keystone_review_suggest", "keystone_review_approve", "keystone_review_publish"]);
+  assert.deepEqual(rows[0].result.tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name), ["keystone_review_connect", "keystone_review_suggest", "keystone_review_approve", "keystone_review_publish"]);
   assert.ok(rows.slice(1).every((r) => r.error?.code === -32602));
 });
 test("Stripe adapter uses only allowlisted GET resources and never follows redirects", async () => {

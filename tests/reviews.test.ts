@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { approve, compare, drop, findSites, madeItems, oldOf, publish, readCuts, readStore, replaced, reviewsView, serve, setSite, stopServing, suggest, type Exec, type RunAi } from "../lib/server/reviews.ts";
+import http from "node:http";
+import { connect, linkOf, loadingOf, refresh, refsIn, approve, compare, drop, findSites, madeItems, oldOf, publish, readCuts, readStore, replaced, reviewsView, serve, setSite, stopServing, suggest, type Exec, type RunAi } from "../lib/server/reviews.ts";
 import { freeUp, replacedRow, stillFits, type Where } from "../lib/server/maintain.ts";
 
 const MB = 1048576;
@@ -24,6 +25,7 @@ function computer(t: any) {
   put(".vercel/project.json", `{"projectId":"prj_test"}`);
   put(".env", "TOKEN=never-shown");
   const big = put("northline/cut.mp4", ""); fs.truncateSync(big, 9 * MB);
+  fs.appendFileSync(put("files/heavy.html", "<html><body>A film with its pictures inside the page</body></html>"), Buffer.alloc(9 * MB, 32));
   fs.mkdirSync(keep, { recursive: true });
   return { root, home, keep, site, put };
 }
@@ -79,6 +81,7 @@ test("a change is made in a copy, shown for approval, and only an approved versi
   assert.ok(fs.readFileSync(path.join(r.draft!, "files/fernway.html"), "utf8").includes("Much more time <!--".slice(0, 14)));
   assert.equal(fs.statSync(path.join(r.draft!, "northline/cut.mp4")).size, 9 * MB, "the copy has every film, without the AI having touched it");
   assert.deepEqual(compare(c.site, r.draft!), { changed: ["files/fernway.html"], gone: [] });
+  assert.notEqual(fs.statSync(path.join(r.draft!, "files/heavy.html")).ino, fs.statSync(path.join(c.site, "files/heavy.html")).ino, "a large page is a file of its own in the copy, so editing it cannot reach the current cut");
 
   const view: any = await reviewsView(c.keep, now, ["Claude Code", "Codex"]);
   t.after(() => { stopServing(c.site); if (r.draft) stopServing(r.draft); });
@@ -164,4 +167,68 @@ test("every AI is offered the Reviews actions", async () => {
     const names = JSON.parse(r.stdout.trim().split("\n")[0]).result.tools.map((x: any) => x.name);
     for (const n of ["keystone_reviews", "keystone_maintenance", "keystone_review_suggest", "keystone_review_approve", "keystone_review_publish"]) assert.ok(names.includes(n), n);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+/** The pretend site as the internet would serve it: plain files, nothing added. */
+function online(t: any, dir: string): Promise<string> {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      let file = path.join(dir, decodeURIComponent(new URL(req.url || "/", "http://x").pathname));
+      if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
+      if (!file.startsWith(dir) || !fs.existsSync(file) || /\.env|\.vercel/.test(file)) { res.writeHead(404); return res.end("no"); }
+      const ext = path.extname(file).slice(1);
+      res.writeHead(200, { "content-type": ext === "html" ? "text/html; charset=utf-8" : ext === "js" ? "text/javascript" : ext === "css" ? "text/css" : "application/octet-stream" });
+      fs.createReadStream(file).pipe(res);
+    });
+    t.after(() => server.close());
+    server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as any).port}`));
+  });
+}
+
+test("a pasted link connects the review site: by its folder when that is on this computer, or by fetching it", async (t) => {
+  const c = computer(t), now = Date.now();
+  assert.equal(linkOf("https://client-reviews.example.test/")?.origin, "https://client-reviews.example.test");
+  assert.equal(linkOf("client-reviews.vercel.app")?.origin, "https://client-reviews.vercel.app");
+  for (const folder of ["C:\\Users\\dana\\review-site", "/Users/dana/review-site", "~/review-site", "./site", "review site", ""]) assert.equal(linkOf(folder), null, folder);
+  assert.deepEqual(refsIn(`<a href="/watch/a.html">x</a><img src="pic.png"><a href="https://elsewhere.test/b.html">y</a><script>var f="/files/clip.mp4",g='notes';</script><style>a{background:url(/bg.webp)}</style>`, "html", new URL("https://s.test/dir/page.html")).sort(),
+    ["https://s.test/bg.webp", "https://s.test/dir/pic.png", "https://s.test/files/clip.mp4", "https://s.test/watch/a.html"]);
+
+  // what only a script names is fetched too
+  c.put("files/fernway.html", fs.readFileSync(path.join(c.site, "files/fernway.html"), "utf8").replace("</body>", `<script>var logo="/files/logo.svg"</script></body>`));
+  c.put("files/logo.svg", "<svg/>");
+  const url = await online(t, c.site);
+  assert.match(((await connect(c.keep, "http://127.0.0.1:9/")) as any).error, /did not open/);
+
+  // The folder is on this computer: the link leads to it, so everything works, publishing too.
+  const m: any = await connect(c.keep, url, () => findSites(c.home));
+  assert.equal(m.how, "matched");
+  let s = readStore(c.keep);
+  assert.deepEqual([s.dir, s.live, s.mirror], [c.site, url, false]);
+
+  // No folder here: the site is fetched from the link.
+  const k2 = path.join(c.root, "other-keep");
+  const l: any = await connect(k2, url, () => []);
+  assert.equal(l.how, "link"); assert.equal(loadingOf(k2)?.state, "loading");
+  assert.equal(((await reviewsView(k2, now, ["Codex"])) as any).state, "loading");
+  await l.done;
+  s = readStore(k2);
+  assert.ok(s.mirror && s.dir.startsWith(path.join(k2, "reviews", "site")) && s.live === url);
+  for (const f of ["index.html", "watch/fernway.html", "files/fernway.html", "files/logo.svg"]) assert.ok(fs.existsSync(path.join(s.dir, f)), f);
+  assert.ok(!fs.existsSync(path.join(s.dir, ".env")) && !fs.existsSync(path.join(s.dir, ".vercel")));
+  const cuts = readCuts(s.dir);
+  assert.deepEqual(cuts.map((x) => [x.title, x.playable]), [["Fernway Homes", true], ["Dana Fitness", false], ["Northline Movers", false]], "a cut hosted at another address is listed, not played");
+  const view: any = await reviewsView(k2, now, ["Codex"]); t.after(() => stopServing(s.dir));
+  assert.deepEqual([view.state, view.site.mirror, view.site.name], ["ok", true, url.replace("http://", "")]);
+
+  // A change works on the fetched copy, and its approved version survives a refresh that brings a new cut.
+  const a: any = suggest(k2, { cut: cuts[0].id, text: "Hold the end longer", ai: "Codex" }, now, editFilm); await a.done;
+  assert.match((refresh(k2) as any).error, /A change is open/);
+  assert.ok((approve(k2, readStore(k2).requests[0].id, now) as any).ok);
+  assert.match(((await publish(k2, now, async () => ({ code: 0, out: "1", err: "" }))) as any).error, /connected by its link/);
+  c.put("index.html", fs.readFileSync(path.join(c.site, "index.html"), "utf8").replace("</main>", `<article><h2>Harbor Dental</h2><p>New cut</p><a href="/watch/harbor.html">Play</a></article></main>`));
+  c.put("watch/harbor.html", "<html><body><video src='/files/harbor.mp4'></video></body></html>"); c.put("files/harbor.mp4", "film");
+  const r: any = refresh(k2); assert.ok(r.ok); await r.done;
+  assert.deepEqual(readCuts(s.dir).filter((x) => x.playable).map((x) => x.title), ["Fernway Homes", "Harbor Dental"]);
+  assert.ok(fs.readFileSync(path.join(s.dir, "files/fernway.html"), "utf8").includes("Much more time"), "the approved version was not fetched over");
+  assert.match((refresh(c.keep) as any).error, /always up to date/);
 });

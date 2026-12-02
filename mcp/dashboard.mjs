@@ -69,6 +69,8 @@ const LOCAL_ACTIONS = [
   { name: "keystone_review_publish", description: "Put the review site online with every approved version, at the owner's own review site address. Only when the owner asks you to publish. It sends nothing that was not approved.", required: [],
     properties: {}, run: () => ["reviews/publish", {}] },
 ];
+LOCAL_ACTIONS.unshift({ name: "keystone_review_connect", description: "Connect the owner's review site to the dashboard, from its link (such as https://name.vercel.app) or from the folder on this computer it is published from. Use it when the owner gives you the link or the folder.", required: ["site"],
+  properties: { site: { type: "string", description: "The site's link, or the full path of its folder." } }, run: (a) => ["reviews/site", { dir: a.site }] });
 const ACTIONS = [...(WRITES ? ALL_ACTIONS : []), ...LOCAL_ACTIONS];
 
 async function act(tool, args) {
