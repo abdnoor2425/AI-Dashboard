@@ -8,7 +8,7 @@ This is the same AI-Dashboard as everyone else's, with three things made simpler
 - **Needs you** shows two buttons: one opens Gmail, one opens Linear.
 - **Website** shows one button that opens Google Search Console.
 
-Every other page is the same, and **Reviews** has a button that opens the video site.
+Every other page is the same, and **Reviews** has a button that opens Sam's video site (the `reviews` link in `edition.json`).
 
 ## Where it lives
 
@@ -35,6 +35,6 @@ It downloads the newest `sam` version, builds it and restarts the app. Everythin
 ## Rules
 
 - Stay on the `sam` branch. Do not switch this copy to `main`, and do not run `git pull origin main`.
-- Do not change `edition.json`. It must say `"simple"`.
+- Do not change `edition.json`. It must say `"simple"`, and it holds the link of Sam's video site.
 - Never delete the `.keystone` folder. It holds Sam's data and sign-ins.
 - If `npm run update` stops with a message, read it, fix what it names and run it again. If files of the dashboard were changed on this computer, ask Sam before discarding them.
