@@ -20,7 +20,8 @@ const doctor = (...args: string[]) =>
   });
 
 test("doctor checks a config, a fresh installation and refuses unsafe directories without printing the credential", () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "workos-doctor-"));
+  // The Mac's temp folder is reached through a link, and an installation refuses a linked parent, so the real path is used.
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "workos-doctor-"));
   fs.chmodSync(base, 0o700);
   try {
     const config = path.join(root, "examples/workos/birch.json");

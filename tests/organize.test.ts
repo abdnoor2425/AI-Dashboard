@@ -129,7 +129,7 @@ test("WorkOS scan: a practice computer is sorted by AI and project, and nothing 
   // What is never listed: files with no sign of an AI, sign-ins, keys, and the app folders themselves.
   assert.equal(file(p.family), undefined); assert.ok(s.noSign >= 2);
   assert.ok(!s.files.some((x) => /auth\.json|id_ed25519|setup\.txt/.test(x.from)));
-  assert.ok(s.projects.every((x) => x.stays || !/[\\/](\.codex|\.claude|AppData|Library)[\\/]/.test(x.from + path.sep)), "no app folder is moved");
+  assert.ok(s.projects.every((x) => x.stays || !/^(\.codex|\.claude|AppData|Library)$/.test(path.relative(p.h, x.from).split(path.sep)[0])), "no app folder is moved");
   // Every destination is inside WORKOS, under an AI folder, and no two things land on the same place.
   const tos = [...s.projects.map((x) => x.to), ...s.files.map((x) => x.to)];
   assert.ok(tos.every((t) => t.startsWith(dest + path.sep) && path.relative(dest, t).split(path.sep).length >= 3));
