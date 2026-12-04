@@ -37,11 +37,13 @@ test("backup writes a private, verified snapshot and restore rebuilds a working 
       ["scripts/workos.mjs", "member-add", live, "rita", "reviewer"],
       { cwd: root, input: "a".repeat(64) + "\n", encoding: "utf8" },
     );
-    assert.equal(member.status, 0, member.stderr);
+    // When Windows refuses the folder as not private, the message says who is on its access list.
+    const access = () => (WINDOWS ? "\nAccess list of the installation:\n" + spawnSync("icacls", [live], { encoding: "utf8" }).stdout + "\nThis account: " + (process.env.USERDOMAIN || "") + " / " + os.userInfo().username : "");
+    assert.equal(member.status, 0, member.stderr + access());
     fs.writeFileSync(path.join(live, "project", "notes.md"), "# Synthetic notes\n");
 
     const made = workos("backup", live, saved);
-    assert.equal(made.status, 0, made.stderr + (WINDOWS ? "\nAccess list of the installation:\n" + spawnSync("icacls", [live], { encoding: "utf8" }).stdout + "\nThis account: " + (process.env.USERDOMAIN || "") + " / " + os.userInfo().username : ""));
+    assert.equal(made.status, 0, made.stderr + access());
     assert.ok(!made.stdout.includes(fs.readFileSync(path.join(live, "access"), "utf8").trim()));
     // Private means file modes on Mac and Linux, and an access list naming this account alone on Windows.
     assert.ok(isPrivate(saved));
