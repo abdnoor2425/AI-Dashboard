@@ -46,3 +46,22 @@ jobs:
           python3 -m pip install playwright==1.65.2
           python3 -m playwright install --with-deps chromium
           python3 tests/workos_browser.py
+
+  # The same unit tests on the other two systems the dashboard is installed on.
+  systems:
+    name: Unit tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
